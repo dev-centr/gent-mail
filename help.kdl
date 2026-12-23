@@ -1,0 +1,100 @@
+command "gent-mail" {
+    title "gent-mail"
+    summary "Local agent follow-up inbox, HTML report server, and per-harness email bridge."
+    homepage "https://github.com/dev-centr/gent-mail"
+    issues "https://github.com/dev-centr/gent-mail/issues"
+    topic "examples" {
+        summary "Quick examples"
+        inline #true
+        example "Show mailbox status" "gent-mail status --json"
+        example "Plan Cloudflare DNS rules" "gent-mail dns plan --json"
+        example "Create an HTML report" "gent-mail report create --title \"Build audit\" --md-file report.md"
+        example "Send a follow-up message" "gent-mail send --harness agy --subject \"Review needed\" --summary \"Check API diff before merge\" --needs-followup"
+        example "Invalidate resolved follow-ups" "gent-mail invalidate --conversation conv-123 --reason \"Resolved in chat\" --delete-email"
+        example "Start local report server" "gent-mail serve --listen 127.0.0.1:47821"
+        example "Launch desktop inbox" "gent-mail gui"
+    }
+    topic "commands" {
+        summary "Subcommands"
+        inline #true
+        topic "status" {
+            summary "Print mailbox counts, active server URL, and configured domain."
+            option "--json" "Emit machine-readable JSON."
+        }
+        topic "dns" {
+            depends-on "status"
+            summary "Generate or inspect per-harness DNS and Email Routing rules."
+            option "plan" "Print MX, SPF, DMARC, and literal forwarding rules."
+            option "check" "Inspect live Cloudflare zone routing using CLOUDFLARE_API_TOKEN."
+            option "apply" "Create missing literal Cloudflare Email Routing rules (never enables catch-all)."
+            option "--dry-run" "Preview changes without modifying DNS or routing."
+            option "--json" "Emit machine-readable JSON."
+        }
+        topic "report" {
+            depends-on "status"
+            summary "Compile Markdown or HTML into a standalone shadcn/ui style HTML report."
+            option "create" "Generate and store a report under the local reports folder."
+            option "--title=<text>" "Report heading shown in the header bar."
+            option "--md-file=<path>" "Source Markdown file."
+            option "--html-file=<path>" "Source HTML file to wrap with report chrome."
+            option "--harness=<id>" "Originating harness id."
+            option "--conversation=<id>" "Conversation id for cross-linking."
+            option "--deeplink=<url>" "Optional deeplink back to the chat."
+            option "--json" "Emit report id, disk path, and local HTTP URL."
+        }
+        topic "send" {
+            depends-on "report"
+            summary "Record a concise follow-up message in Gent Mail and optionally mirror it to email."
+            option "--harness=<id>" "Originating harness (agy, cursor, claude, codex, grok, harness, hermes)."
+            option "--subject=<text>" "Short email subject line."
+            option "--summary=<text>" "Tweet-like summary (keep under 280 chars)."
+            option "--conversation=<id>" "Conversation or chat id."
+            option "--deeplink=<url>" "Deeplink back to the exact chat/message."
+            option "--report-md=<path>" "Compile this Markdown file into an attached HTML report."
+            option "--report-html=<path>" "Attach this HTML report file."
+            option "--needs-followup" "Mark the message as requiring next-day human follow-up."
+            option "--no-email" "Store locally without mirroring to external email."
+            option "--dry-run" "Preview email delivery without sending."
+            option "--json" "Emit stored message metadata as JSON."
+        }
+        topic "list" {
+            depends-on "send"
+            summary "List local inbox messages with optional filters."
+            option "--status=<state>" "Filter by needs_followup, open, replied, invalidated, or archived."
+            option "--harness=<id>" "Filter by harness id."
+            option "--limit=<N>" "Maximum messages to return."
+            option "--json" "Emit machine-readable JSON."
+        }
+        topic "read" {
+            depends-on "list"
+            summary "Display a message, its deeplink, report URL, and mark it open."
+            option "--json" "Emit machine-readable JSON."
+        }
+        topic "reply" {
+            depends-on "read"
+            summary "Reply to a message and deliver an email-disclosed envelope through agent-bus."
+            option "--text=<msg>" "Reply body text."
+            option "--dry-run" "Print the agent-bus command without running it."
+            option "--json" "Emit delivery status as JSON."
+        }
+        topic "invalidate" {
+            depends-on "send"
+            summary "Mark prior follow-ups as invalidated and optionally delete/trash their mirrored emails."
+            option "--conversation=<id>" "Invalidate every active follow-up for this conversation id."
+            option "--id=<msgId>" "Invalidate a single message id."
+            option "--reason=<text>" "Short reason recorded in the inbox."
+            option "--delete-email" "Trash matching mirrored messages in Gmail."
+            option "--dry-run" "Preview without trashing emails."
+            option "--json" "Emit machine-readable JSON."
+        }
+        topic "serve" {
+            depends-on "list"
+            summary "Run the loopback HTTP server for the 3-panel web UI, HTML reports, and JSON API."
+            option "--listen=<host:port>" "Listen address (default 127.0.0.1:47821)."
+        }
+        topic "gui" {
+            depends-on "serve"
+            summary "Launch the native three-panel Gent Mail desktop interface."
+        }
+    }
+}

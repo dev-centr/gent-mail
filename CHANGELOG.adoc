@@ -1,0 +1,6 @@
+= Changelog
+:toclevels: 2
+
+== 0.1.0 (2026-12-23)
+
+* Initial release of Gent Mail (`dev-centr/gent-mail`). See link:changelog-details/2026-12-23%20-%20initial%20release.adoc[release details].

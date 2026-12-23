@@ -1,0 +1,32 @@
+installer {
+    name "GentMail"
+    version "0.1.0"
+    id "DevCentr.GentMail"
+    publisher "DevCentr"
+    description "Local agent follow-up inbox, HTML report server, and per-harness email bridge"
+    plugin "nsis"
+    app-kind "gui"
+    exe "gent-mail.exe"
+    path-mode "shim"
+    shim-scope "user"
+    extras {
+        installDir "$LOCALAPPDATA\\Programs\\DevCentr\\GentMail"
+        outFile "GentMail-0.1.0-windows-x64-setup.exe"
+        startMenuName "Gent Mail"
+        startMenuComment "Agent follow-up inbox, HTML reports, and email bridge"
+        iconFile "gent-mail.ico"
+        productCode "{F4A9C211-62B0-4E3B-9C10-8A22B1E0D401}"
+        requestExecutionLevel "user"
+        upgradeCode "{A1E7D520-34C2-4F81-B014-6D77E9C40122}"
+    }
+    files {
+        file "gent-mail.exe"
+        file "sqlite3.dll"
+        file "gent-mail.ico"
+        file "LICENSE"
+        file "README.adoc"
+    }
+    shims {
+        shim "gent-mail" target="gent-mail.exe"
+    }
+}

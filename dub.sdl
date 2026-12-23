@@ -1,0 +1,51 @@
+name "gent-mail"
+description "Local agent follow-up inbox, shadcn/ui HTML report server, and per-harness email bridge"
+authors "DevCentr contributors"
+copyright "Copyright (c) 2026 DevCentr"
+license "MIT"
+version "0.1.0"
+
+dependency "dui" version="~>0.3.0"
+dependency "dew" version="~>0.1.24"
+dependency "app-essentials" repository="git+https://github.com/dev-centr/app-essentials.git" version="ea359818b357652d000018c0b19161c1534e892d"
+dependency "d2sqlite3" version="~>1.0.0"
+dependency "prohelp" version="~>0.8.0"
+dependency "kdl" version="~>0.2.0"
+dependency "tgc" version="~>0.2.0"
+
+subConfiguration "d2sqlite3" "all-included"
+preBuildCommands "tools\\copy-sqlite.cmd" platform="windows"
+lflags "/LIBPATH:$PACKAGE_DIR" platform="windows"
+copyFiles "sqlite3.dll" platform="windows"
+
+targetType "executable"
+targetName "gent-mail"
+mainSourceFile "source/app.d"
+sourcePaths "source"
+importPaths "source"
+stringImportPaths "." "assets" "assets/icons"
+
+configuration "windowed" {
+	targetType "executable"
+	mainSourceFile "source/app.d"
+	versions "GentMailWindowed" "Tgc_default"
+	lflags "/SUBSYSTEM:WINDOWS" "/ENTRY:wmainCRTStartup" "assets/icons/gent-mail.res" platform="windows-ldc"
+	libs "user32" "gdi32" "advapi32" "shell32" "ole32" "dwmapi" "ws2_32" "winhttp" platform="windows"
+	libs "dl" platform="linux"
+}
+
+configuration "cli" {
+	targetType "executable"
+	mainSourceFile "source/app.d"
+	versions "DewHeadless" "Tgc_default"
+	libs "ws2_32" "winhttp" "shell32" platform="windows"
+	libs "dl" platform="linux"
+}
+
+configuration "unittest" {
+	targetType "executable"
+	mainSourceFile "source/app.d"
+	versions "DewHeadless" "GentMailTest" "Tgc_default"
+	libs "ws2_32" "winhttp" "shell32" platform="windows"
+	libs "dl" platform="linux"
+}

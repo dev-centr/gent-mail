@@ -1,0 +1,22 @@
+catalog "file-ownership" version "1" {
+    owner "dev-centr/gent-mail" {
+        repository "https://github.com/dev-centr/gent-mail"
+        icon "assets/icons/gent-mail.ico"
+        file "help.kdl" {
+            scope sole
+            role "FreeCLI prohelp command manual rendered for Gent Mail CLI help."
+        }
+        file "installer.kdl" {
+            scope sole
+            role "Ibex installer manifest defining the Windows NSIS package and gent-mail CLI shim."
+        }
+        file "assets/changelog.kdl" {
+            scope sole
+            role "Structured in-app What's new release highlights rendered inside Settings."
+        }
+        file "config.kdl" {
+            scope sole
+            role "Per-user Gent Mail settings (domain, destination email, DNS provider, harness list, and UI preferences; no secrets)."
+        }
+    }
+}

@@ -1,0 +1,9 @@
+= 2026-12-23 — Initial release (0.1.0)
+
+* SQLite mailbox store (`d2sqlite3`) for follow-up notifications, thread states, replies, and HTML report metadata.
+* Standalone shadcn/ui and solid-ui HTML5 report compiler (`gent-mail report create`) with automatic light/dark theme toggle and structured native preview parser.
+* Email mirroring (`gmail-cli`, `cloudflare-email`, `local-only`) and stale follow-up invalidation with optional Gmail trash cleanup.
+* Loopback HTTP server (`gent-mail serve`) hosting the three-panel web app (with WebMCP `document.modelContext` tool registration), live report `<iframe>` panel, and JSON API.
+* Native three-panel desktop GUI (`dui` + `dew`) with Email & Harnesses settings, a 3-step DNS / Cloudflare Email Routing wizard (no catch-all), standardized Updates & Diagnostics (`app-essentials`), and revisitable What's new changelog.
+* Replies deliver explicit email-format disclosed envelopes through `dev-centr/agent-bus` (`deliver-email`).
+* FreeCLI `prohelp` manual (`help.kdl`) and Ibex NSIS Windows installer (`installer.kdl`).

@@ -1,0 +1,33 @@
+release "0.1.0" {
+    summary "A three-panel follow-up inbox, standalone HTML reports, per-harness email routing, and replies delivered through agent-bus."
+    full-notes-host "GitHub"
+    full-notes-url "https://github.com/dev-centr/gent-mail/releases/tag/v0.1.0"
+    item {
+        icon "mail"
+        title "Mirror follow-ups to email and clear stale ones"
+        body "Chats post short tweet-like summaries with deeplinks to your inbox. When a later turn resolves the question, Gent Mail marks the thread invalidated and can trash the mirrored email."
+        setting-target "settings.email.mirror"
+        action-label "Open this setting"
+    }
+    item {
+        icon "globe"
+        title "Set up per-harness addresses with the DNS wizard"
+        body "Each harness gets its own address on your domain, such as cursor@ or antigravity@. The wizard generates MX, SPF, DMARC, and explicit forwarding rules without enabling a catch-all."
+        setting-target "settings.dns.wizard"
+        action-label "Open this setting"
+    }
+    item {
+        icon "server"
+        title "Local HTML report server and three-panel reader"
+        body "Long plans, tables, and audits compile into self-contained HTML reports with light and dark modes, served on loopback and displayed beside the message stream."
+        setting-target "settings.server.port"
+        action-label "Open this setting"
+    }
+    item {
+        icon "refresh"
+        title "Updates and diagnostics in Settings"
+        body "Check the release channel, copy redacted debug info, export a diagnostic dump, and open active application logs from one Settings tab."
+        setting-target "settings.updates"
+        action-label "Open this setting"
+    }
+}

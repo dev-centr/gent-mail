@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="currentColor" role="img" aria-labelledby="gmMonoTitle gmMonoDesc">
+  <title id="gmMonoTitle">Gent Mail</title>
+  <desc id="gmMonoDesc">Monochrome mark: folded envelope whose recessed flap crease cradles a routed signal chevron pointing toward a pulse dot.</desc>
+  <!-- Shared geometry: lower pocket, upper flap, expanded signal chevron, and pulse dot -->
+  <g transform="translate(64 64) scale(1.04) translate(-65.00 -63.50)">
+    <path fill-rule="evenodd" d="M 10.00 38.93 Q 10.00 34.33 13.67 37.10 L 27.49 47.50 C 32.28 51.11 29.87 54.31 34.67 57.92 L 58.59 75.94 A 9.00 9.00 0 0 0 69.41 75.94 L 104.84 49.25 A 15.00 15.00 0 0 0 118.00 48.45 L 118.00 87.00 A 14.00 14.00 0 0 1 104.00 101.00 L 24.00 101.00 A 14.00 14.00 0 0 1 10.00 87.00 Z M 31.29 31.00 L 92.44 31.00 A 3.20 3.20 0 0 1 95.63 34.41 A 15.00 15.00 0 0 0 95.70 37.11 L 67.61 58.27 A 6.00 6.00 0 0 1 60.39 58.27 L 43.81 45.78 C 39.02 42.17 36.61 45.36 31.82 41.75 L 28.53 39.27 A 4.60 4.60 0 0 1 31.29 31.00 Z M 45.02 50.82 L 64.00 65.12 L 92.92 43.34 A 4.30 4.30 0 0 1 98.09 50.21 L 66.59 73.93 A 4.30 4.30 0 0 1 61.41 73.93 L 39.85 57.69 A 4.30 4.30 0 0 1 45.02 50.82 Z M 101.20 35.40 A 9.40 9.40 0 1 0 120.00 35.40 A 9.40 9.40 0 1 0 101.20 35.40 Z"/>
+  </g>
+</svg>

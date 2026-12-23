@@ -1,0 +1,996 @@
+/// Native 3-panel Dew/DUI desktop GUI + headless `--self-test` for Gent Mail.
+module gent_mail.gui;
+
+import std.algorithm : clamp, max, min;
+import std.conv : to;
+import std.file : exists, mkdirRecurse, readText;
+import std.path : buildPath;
+import std.process : browse;
+import std.stdio : stderr, stdout, writefln;
+import std.string : strip, toLower;
+
+import app_essentials;
+import dew;
+import dew.inspect : auditLayout, LayoutIssueKind;
+import dui;
+import dui.layout.split : clampPaneWidths, ThreePane;
+import dui.layout.stack : ButtonWrap, Card, Separator;
+import dui.navigation.deep_link : DeepLinkController, settingAnchor;
+import dui.updates_diagnostics;
+
+import gent_mail.config;
+import gent_mail.dns_wizard;
+import gent_mail.email_bridge;
+import gent_mail.model;
+import gent_mail.report_html;
+import gent_mail.server : tryStartBackgroundServer;
+import gent_mail.store;
+import gent_mail.ui_kit : beginKitBuild, ClickRow, fixIntrinsicSizes, LongCol, ScrollArea_;
+import gent_mail.versioninfo;
+
+enum Screen : ubyte
+{
+    inbox,
+    settings,
+}
+
+enum SettingsTab : ubyte
+{
+    email,
+    dns,
+    updates,
+    whatsNew,
+}
+
+enum ReaderTab : ubyte
+{
+    message,
+    report,
+}
+
+struct GuiState
+{
+    GentMailConfig cfg;
+    MailStore store;
+    string dataDir;
+    bool serverActive;
+
+    Screen screen = Screen.inbox;
+    SettingsTab settingsTab = SettingsTab.email;
+    ReaderTab readerTab = ReaderTab.message;
+
+    State!string searchText = State!string("");
+    State!string replyDraft = State!string("");
+    State!string domainDraft = State!string("");
+    State!string destDraft = State!string("");
+    State!string portDraft = State!string("47821");
+    State!string zoneDraft = State!string("");
+    State!bool emailMirror = State!bool(true);
+    State!bool autoDeleteInvalidated = State!bool(true);
+    State!bool showWhatsNewOnUpdate = State!bool(true);
+    State!float leftWidth = State!float(220f);
+    State!float rightWidth = State!float(420f);
+    State!bool updAutoCheck = State!bool(true);
+    State!bool updVerboseLogs = State!bool(false);
+    State!int tick = State!int(0);
+
+    string statusFilter = MessageStatus.needsFollowup;
+    string harnessFilter;
+    string selectedId;
+    string statusNotice = "Ready";
+    string dnsResultText;
+    int dnsStep = 0;
+
+    MailMessage[] messages;
+    MailboxCounts counts;
+    HarnessAddress[] harnesses;
+    WhatsNewRelease[] releases;
+
+    bool isDark = true;
+    AppEssentials essentials;
+    DeepLinkController deepLink;
+}
+
+private void initEssentials(ref GuiState st) @trusted
+{
+    if (st.essentials !is null)
+        return;
+    auto cfgDir = gentMailConfigDir();
+    if (!exists(cfgDir))
+        mkdirRecurse(cfgDir);
+    if (!exists(st.dataDir))
+        mkdirRecurse(st.dataDir);
+    BuildInfo binfo;
+    binfo.appId = appId;
+    binfo.appName = appName;
+    binfo.appVersion = gentMailVersion;
+    binfo.toolkit = "D + dui / dew / tgc";
+    binfo.repoSlug = repoSlug;
+    binfo.wingetId = wingetId;
+    binfo.issuesUrl = issuesUrl;
+    binfo.logsDir = buildPath(st.dataDir, "logs");
+    binfo.configDir = cfgDir;
+    binfo.dataDir = st.dataDir;
+    st.essentials = new AppEssentials(binfo, false);
+    auto snap = st.essentials.snapshot();
+    st.updAutoCheck = snap.autoCheckEnabled;
+    st.updVerboseLogs = snap.verboseLogging;
+}
+
+private void syncDraftsFromConfig(ref GuiState st) @safe
+{
+    st.domainDraft = st.cfg.domain;
+    st.destDraft = st.cfg.destinationEmail;
+    st.portDraft = st.cfg.listenPort.to!string;
+    st.zoneDraft = st.cfg.cloudflareZoneId;
+    st.emailMirror = st.cfg.emailMirror;
+    st.autoDeleteInvalidated = st.cfg.autoDeleteEmailOnInvalidate;
+    st.showWhatsNewOnUpdate = st.cfg.showWhatsNewAfterUpdate;
+    st.leftWidth = clamp(st.cfg.leftPaneWidth, 170f, 320f);
+    st.rightWidth = clamp(st.cfg.centerPaneWidth, 300f, 640f);
+    st.isDark = st.cfg.isDark;
+}
+
+private void refreshInbox(ref GuiState st) @trusted
+{
+    if (st.store is null)
+        return;
+    st.counts = st.store.counts();
+    st.harnesses = st.store.listHarnesses();
+    MailFilter f;
+    f.status = st.statusFilter;
+    f.harness = st.harnessFilter;
+    f.search = st.searchText.value;
+    f.limit = 80;
+    st.messages = st.store.listMessages(f);
+    if (st.messages.length)
+    {
+        bool found;
+        foreach (ref m; st.messages)
+            if (m.id == st.selectedId)
+            {
+                found = true;
+                break;
+            }
+        if (!found)
+            st.selectedId = st.messages[0].id;
+    }
+    else
+    {
+        st.selectedId = "";
+    }
+}
+
+private MailMessage* selectedMessage(ref GuiState st) @trusted
+{
+    foreach (ref m; st.messages)
+        if (m.id == st.selectedId)
+            return &m;
+    return null;
+}
+
+private Widget navItem(string label, int count, bool active, void delegate() @safe onClick) @trusted
+{
+    return ClickRow(
+        HStack(
+            Label(label, active ? LabelStyle.headline : LabelStyle.body).flexGrow(1),
+            Badge(count.to!string, active ? BadgeVariant.accent : BadgeVariant.secondary)
+        ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center),
+        active,
+        onClick
+    );
+}
+
+private Widget clickCard(Widget content, bool selected, void delegate() @safe onClick) @trusted
+{
+    auto box = VStack(content)
+        .paddingXY(10, 8)
+        .spacing(4)
+        .width(Length.percent(100))
+        .alignItems(AlignItems.Stretch)
+        .focusable()
+        .onClick(onClick);
+    return hintSurface(box, selected ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 8);
+}
+
+private string[] wrapPreviewLines(string text, size_t maxChars, size_t maxLines = 3) @safe
+{
+    import std.array : appender;
+    if (!text.length)
+        return null;
+    if (maxChars < 12)
+        maxChars = 12;
+    string[] lines;
+    auto cur = appender!string;
+    foreach (char raw; text)
+    {
+        char ch = (raw == '\r' || raw == '\n' || raw == '\t') ? ' ' : raw;
+        if (ch == ' ' && cur.data.length == 0)
+            continue;
+        cur.put(ch);
+        if (cur.data.length >= maxChars)
+        {
+            lines ~= cur.data.strip;
+            cur = appender!string;
+            if (lines.length >= maxLines)
+                break;
+        }
+    }
+    if (cur.data.length && lines.length < maxLines)
+        lines ~= cur.data.strip;
+    return lines;
+}
+
+private Widget buildTopBar(ref GuiState st, void delegate() @safe onThemeToggle) @trusted
+{
+    auto srvLabel = st.serverActive
+        ? (":" ~ st.cfg.listenPort.to!string)
+        : ("idle :" ~ st.cfg.listenPort.to!string);
+    return HStack(
+        Label(appName, LabelStyle.title3),
+        Badge("v" ~ gentMailVersion, BadgeVariant.accent),
+        Badge(srvLabel, st.serverActive ? BadgeVariant.outline : BadgeVariant.secondary),
+        Spacer(),
+        SearchField(st.searchText, "Search...").width(150),
+        StyledButton("Inbox", st.screen == Screen.inbox ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.screen = Screen.inbox;
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("Settings", st.screen == Screen.settings && st.settingsTab != SettingsTab.whatsNew
+            ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.screen = Screen.settings;
+            if (st.settingsTab == SettingsTab.whatsNew)
+                st.settingsTab = SettingsTab.email;
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("What's new", st.screen == Screen.settings && st.settingsTab == SettingsTab.whatsNew
+            ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.screen = Screen.settings;
+            st.settingsTab = SettingsTab.whatsNew;
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton(st.isDark ? "Light" : "Dark", ButtonVariant.bordered, onThemeToggle)
+    ).spacing(6).paddingXY(12, 8).width(Length.percent(100)).alignItems(AlignItems.Center);
+}
+
+private Widget buildLeftPane(ref GuiState st) @trusted
+{
+    Widget[] rows;
+    rows ~= Label("Mailboxes", LabelStyle.caption);
+    rows ~= navItem("Follow-ups", st.counts.needsFollowup, st.statusFilter == MessageStatus.needsFollowup && !st.harnessFilter.length, () @safe {
+        st.statusFilter = MessageStatus.needsFollowup;
+        st.harnessFilter = "";
+        refreshInbox(st);
+        st.tick = st.tick.value + 1;
+    });
+    rows ~= navItem("All mail", st.counts.total, !st.statusFilter.length && !st.harnessFilter.length, () @safe {
+        st.statusFilter = "";
+        st.harnessFilter = "";
+        refreshInbox(st);
+        st.tick = st.tick.value + 1;
+    });
+    rows ~= navItem("Replied", st.counts.replied, st.statusFilter == MessageStatus.replied, () @safe {
+        st.statusFilter = MessageStatus.replied;
+        st.harnessFilter = "";
+        refreshInbox(st);
+        st.tick = st.tick.value + 1;
+    });
+    rows ~= navItem("Invalidated", st.counts.invalidated, st.statusFilter == MessageStatus.invalidated, () @safe {
+        st.statusFilter = MessageStatus.invalidated;
+        st.harnessFilter = "";
+        refreshInbox(st);
+        st.tick = st.tick.value + 1;
+    });
+    rows ~= navItem("Archived", st.counts.archived, st.statusFilter == MessageStatus.archived, () @safe {
+        st.statusFilter = MessageStatus.archived;
+        st.harnessFilter = "";
+        refreshInbox(st);
+        st.tick = st.tick.value + 1;
+    });
+
+    rows ~= Separator(false);
+    rows ~= Label("Harnesses", LabelStyle.caption);
+    foreach (ref h; st.harnesses)
+    {
+        auto hid = h.id;
+        auto cnt = st.counts.byHarness.get(hid, 0);
+        rows ~= navItem(h.displayName, cnt, st.harnessFilter == hid, () @safe {
+            st.harnessFilter = st.harnessFilter == hid ? "" : hid;
+            st.statusFilter = "";
+            refreshInbox(st);
+            st.tick = st.tick.value + 1;
+        });
+    }
+
+    rows ~= Separator(false);
+    rows ~= StyledButton("DNS Setup Wizard", ButtonVariant.bordered, () @safe {
+        st.screen = Screen.settings;
+        st.settingsTab = SettingsTab.dns;
+        st.tick = st.tick.value + 1;
+    }).width(Length.percent(100));
+
+    return ScrollArea_("left-nav",
+        VStack(rows).spacing(4).padding(10).width(Length.percent(100)).alignItems(AlignItems.Stretch)
+    );
+}
+
+private Widget buildCenterPane(ref GuiState st) @trusted
+{
+    Widget[] cards;
+    if (!st.messages.length)
+    {
+        cards ~= Card([
+            Label("Inbox clear", LabelStyle.headline),
+            Label("No follow-ups match this filter.", LabelStyle.secondary)
+        ]);
+    }
+    else
+    {
+        foreach (ref m; st.messages)
+        {
+            auto mid = m.id;
+            bool sel = (mid == st.selectedId);
+            auto badgeVar = m.status == MessageStatus.needsFollowup ? BadgeVariant.accent
+                : (m.status == MessageStatus.invalidated ? BadgeVariant.outline : BadgeVariant.secondary);
+            auto summaryText = m.summary.length ? m.summary : m.bodyText;
+            Widget[] lineWidgets;
+            lineWidgets ~= HStack(
+                Badge(harnessDisplayName(m.harness), BadgeVariant.secondary),
+                Spacer(),
+                Badge(m.status, badgeVar)
+            ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center);
+            foreach (tl; wrapPreviewLines(m.subject.length ? m.subject : "Follow-up", 22, 2))
+                lineWidgets ~= Label(tl, LabelStyle.headline);
+            foreach (sl; wrapPreviewLines(summaryText, 24, 2))
+                lineWidgets ~= Label(sl, LabelStyle.secondary);
+            if (m.reportId.length)
+                lineWidgets ~= Label("HTML report", LabelStyle.caption);
+
+            cards ~= clickCard(
+                VStack(lineWidgets).spacing(3).width(Length.percent(100)).alignItems(AlignItems.Stretch),
+                sel,
+                () @safe {
+                    st.selectedId = mid;
+                    st.tick = st.tick.value + 1;
+                }
+            );
+        }
+    }
+    return ScrollArea_("msg-list", LongCol(cards, 6f).padding(8));
+}
+
+private Widget buildReaderPane(ref GuiState st) @trusted
+{
+    auto pm = selectedMessage(st);
+    if (pm is null)
+    {
+        return VStack(
+            Card([
+                Label("Select a message", LabelStyle.title3),
+                Label("Pick a follow-up from the middle stream to inspect its chat deeplink, reply via agent-bus, or preview the attached HTML report.", LabelStyle.secondary),
+                ButtonWrap([
+                    StyledButton("Open Web 3-Pane", ButtonVariant.secondary, () @trusted {
+                        try { browse("http://" ~ st.cfg.listenHost ~ ":" ~ st.cfg.listenPort.to!string ~ "/"); } catch (Exception) {}
+                    }),
+                    StyledButton("Refresh", ButtonVariant.bordered, () @safe {
+                        refreshInbox(st);
+                        st.tick = st.tick.value + 1;
+                    })
+                ], null, 0f, 8f)
+            ])
+        ).padding(16).width(Length.percent(100)).alignItems(AlignItems.Stretch);
+    }
+
+    auto m = *pm;
+    Widget[] actionBtns;
+    if (m.deeplink.length)
+        actionBtns ~= StyledButton("Chat", ButtonVariant.accent, () @trusted {
+            try { browse(m.deeplink); } catch (Exception) {}
+        });
+    if (m.reportUrl.length)
+        actionBtns ~= StyledButton("Report", ButtonVariant.secondary, () @trusted {
+            try { browse(m.reportUrl); } catch (Exception) {}
+        });
+    actionBtns ~= StyledButton("Web", ButtonVariant.bordered, () @trusted {
+        try { browse("http://" ~ st.cfg.listenHost ~ ":" ~ st.cfg.listenPort.to!string ~ "/"); } catch (Exception) {}
+    });
+    if (m.status != MessageStatus.invalidated)
+        actionBtns ~= StyledButton("Clear", ButtonVariant.bordered, () @safe {
+            auto affected = st.store.invalidateConversation(m.conversationId, "Invalidated in desktop GUI");
+            int cleaned = 0;
+            foreach (ref a; affected)
+            {
+                auto r = trashMirroredEmail(st.cfg, a, true);
+                if (r.ok) cleaned++;
+            }
+            st.statusNotice = "Invalidated " ~ affected.length.to!string ~ " msg.";
+            refreshInbox(st);
+            st.tick = st.tick.value + 1;
+        });
+
+    auto headerCard = Card([
+        HStack(
+            Badge(harnessDisplayName(m.harness), BadgeVariant.accent),
+            Badge(m.status, BadgeVariant.outline),
+            Spacer()
+        ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center),
+        Label(m.subject.length ? m.subject : "Follow-up", LabelStyle.title3),
+        Label("From: " ~ m.fromAddr, LabelStyle.caption),
+        HStack(actionBtns).spacing(6).alignItems(AlignItems.Center)
+    ]);
+
+    auto tabRow = HStack(
+        StyledButton("Message", st.readerTab == ReaderTab.message ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.readerTab = ReaderTab.message;
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("HTML Report", st.readerTab == ReaderTab.report ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.readerTab = ReaderTab.report;
+            st.tick = st.tick.value + 1;
+        }),
+        Spacer(),
+        Label(st.statusNotice, LabelStyle.caption)
+    ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center);
+
+    Widget contentBody;
+    if (st.readerTab == ReaderTab.message)
+    {
+        Widget[] bodyKids;
+        foreach (sl; wrapPreviewLines(m.summary.length ? m.summary : m.bodyText, 34, 4))
+            bodyKids ~= Label(sl, LabelStyle.body);
+        if (m.bodyText.length && m.bodyText != m.summary)
+            foreach (bl; wrapPreviewLines(m.bodyText, 36, 4))
+                bodyKids ~= Label(bl, LabelStyle.secondary);
+        if (m.replyText.length)
+            bodyKids ~= Alert("Your reply", m.replyText, AlertVariant.info);
+        if (m.invalidatedReason.length)
+            bodyKids ~= Alert("Invalidated", m.invalidatedReason, AlertVariant.warning);
+
+        bodyKids ~= Separator(false);
+        bodyKids ~= Label("Reply via agent-bus", LabelStyle.headline);
+        bodyKids ~= boundTextField(st.replyDraft, "Write a short reply...").width(Length.percent(100));
+        bodyKids ~= HStack(
+            StyledButton("Dry-run", ButtonVariant.bordered, () @safe {
+                if (!st.replyDraft.value.strip.length)
+                    return;
+                auto res = deliverReplyViaAgentBus(st.cfg, m, st.replyDraft.value, true);
+                st.statusNotice = res.ok ? "Dry-run ready." : "Error";
+                st.tick = st.tick.value + 1;
+            }),
+            StyledButton("Send reply", ButtonVariant.accent, () @safe {
+                auto txt = st.replyDraft.value.strip;
+                if (!txt.length)
+                    return;
+                auto res = deliverReplyViaAgentBus(st.cfg, m, txt, false);
+                st.store.recordReply(m.id, txt, res.ok);
+                st.replyDraft = "";
+                st.statusNotice = res.ok ? "Sent." : "Saved locally.";
+                refreshInbox(st);
+                st.tick = st.tick.value + 1;
+            })
+        ).spacing(6).alignItems(AlignItems.Center);
+        contentBody = Card(bodyKids);
+    }
+    else
+    {
+        Widget[] rptKids;
+        if (m.reportPath.length && exists(m.reportPath))
+        {
+            rptKids ~= HStack(
+                Label("Attached HTML Report", LabelStyle.headline).flexGrow(1),
+                StyledButton("Open in browser", ButtonVariant.accent, () @trusted {
+                    try { browse(m.reportUrl.length ? m.reportUrl : m.reportPath); } catch (Exception) {}
+                })
+            ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center);
+            rptKids ~= Label(m.reportUrl.length ? m.reportUrl : m.reportPath, LabelStyle.caption);
+            auto parsed = parseReportPreview(m.bodyText.length ? m.bodyText : m.summary);
+            foreach (ref sec; parsed)
+            {
+                if (sec.kind == "h1") rptKids ~= Label(sec.text, LabelStyle.title2);
+                else if (sec.kind == "h2") rptKids ~= Label(sec.text, LabelStyle.title3);
+                else if (sec.kind == "h3") rptKids ~= Label(sec.text, LabelStyle.headline);
+                else if (sec.kind == "quote") rptKids ~= Alert("Note", sec.text, AlertVariant.info);
+                else if (sec.kind == "list")
+                {
+                    foreach (it; sec.items)
+                        rptKids ~= Label("• " ~ it, LabelStyle.body);
+                }
+                else if (sec.kind == "code")
+                    rptKids ~= Alert("Snippet", sec.text, AlertVariant.info);
+                else
+                    rptKids ~= Label(sec.text, LabelStyle.body);
+            }
+        }
+        else
+        {
+            rptKids ~= Label("No standalone HTML report attached to this message.", LabelStyle.secondary);
+        }
+        contentBody = Card(rptKids);
+    }
+
+    return ScrollArea_("reader-scroll",
+        VStack(headerCard, tabRow, contentBody)
+            .spacing(12).padding(14).width(Length.percent(100)).alignItems(AlignItems.Stretch)
+    );
+}
+
+private Widget buildSettingsEmailTab(ref GuiState st) @trusted
+{
+    auto mirrorCard = settingAnchor(st.deepLink, "settings.email.mirror", Card([
+        Label("Email Mirroring & Invalidation", LabelStyle.title3),
+        Label("Mirror follow-up summaries to your inbox and clear stale messages when a later turn resolves them.", LabelStyle.secondary),
+        SwitchControl(st.emailMirror, "Mirror follow-ups to external email"),
+        SwitchControl(st.autoDeleteInvalidated, "Trash mirrored emails when invalidated"),
+        VStack(
+            Label("Domain", LabelStyle.headline),
+            boundTextField(st.domainDraft, "example.com").width(Length.percent(100))
+        ).spacing(4).width(Length.percent(100)).alignItems(AlignItems.Stretch),
+        VStack(
+            Label("Destination Email", LabelStyle.headline),
+            boundTextField(st.destDraft, "you@example.com").width(Length.percent(100))
+        ).spacing(4).width(Length.percent(100)).alignItems(AlignItems.Stretch),
+        ButtonWrap([
+            StyledButton("Provider: " ~ st.cfg.emailProvider, ButtonVariant.bordered, () @safe {
+                if (st.cfg.emailProvider == "local-only") st.cfg.emailProvider = "gmail-cli";
+                else if (st.cfg.emailProvider == "gmail-cli") st.cfg.emailProvider = "cloudflare-email";
+                else st.cfg.emailProvider = "local-only";
+                st.tick = st.tick.value + 1;
+            }),
+            StyledButton("Save email settings", ButtonVariant.accent, () @safe {
+                st.cfg.domain = st.domainDraft.value.strip;
+                st.cfg.destinationEmail = st.destDraft.value.strip;
+                st.cfg.emailMirror = st.emailMirror.value;
+                st.cfg.autoDeleteEmailOnInvalidate = st.autoDeleteInvalidated.value;
+                st.cfg.harnesses = defaultHarnesses(st.cfg.domain);
+                saveConfig(st.cfg);
+                if (st.store !is null)
+                    st.store.seedHarnesses(st.cfg.harnesses);
+                refreshInbox(st);
+                st.statusNotice = "Saved settings to config.kdl.";
+                st.tick = st.tick.value + 1;
+            })
+        ], null, 0f, 8f)
+    ]));
+
+    auto srvCard = settingAnchor(st.deepLink, "settings.server.port", Card([
+        Label("Loopback HTML Report Server", LabelStyle.title3),
+        Label("Serves the three-panel web app, JSON API, and standalone HTML reports locally.", LabelStyle.secondary),
+        HStack(
+            Label("Listen Port", LabelStyle.headline).width(150),
+            boundTextField(st.portDraft, "47821").width(140),
+            Spacer(),
+            Badge(st.serverActive ? "Running" : "Idle", st.serverActive ? BadgeVariant.accent : BadgeVariant.secondary)
+        ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center),
+        ButtonWrap([
+            StyledButton("Save port", ButtonVariant.bordered, () @safe {
+                try
+                {
+                    auto p = st.portDraft.value.strip.to!int;
+                    if (p > 1024 && p <= 65535)
+                    {
+                        st.cfg.listenPort = cast(ushort) p;
+                        saveConfig(st.cfg);
+                        st.statusNotice = "Updated listen port (restart serve to bind).";
+                    }
+                }
+                catch (Exception) {}
+                st.tick = st.tick.value + 1;
+            }),
+            StyledButton("Open web app", ButtonVariant.secondary, () @trusted {
+                try { browse("http://" ~ st.cfg.listenHost ~ ":" ~ st.cfg.listenPort.to!string ~ "/"); } catch (Exception) {}
+            })
+        ], null, 0f, 8f)
+    ]));
+
+    return VStack(mirrorCard, srvCard).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
+}
+
+private Widget buildSettingsDnsTab(ref GuiState st) @trusted
+{
+    auto plan = buildDnsPlan(st.domainDraft.value, st.destDraft.value, st.cfg.dnsProvider, st.cfg.harnesses);
+
+    Widget[] wizardKids;
+    wizardKids ~= HStack(
+        Label("DNS & Email Routing Wizard", LabelStyle.title3),
+        Spacer(),
+        Badge("No catch-all", BadgeVariant.outline)
+    ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center);
+
+    wizardKids ~= ButtonWrap([
+        StyledButton("Cloudflare (Own Domain)", st.cfg.dnsProvider == "cloudflare" ? ButtonVariant.accent : ButtonVariant.bordered, () @safe {
+            st.cfg.dnsProvider = "cloudflare";
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("Generic DNS (Own Domain)", st.cfg.dnsProvider == "generic" ? ButtonVariant.accent : ButtonVariant.bordered, () @safe {
+            st.cfg.dnsProvider = "generic";
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("DevCentr Managed Subdomain", st.cfg.dnsProvider == "devcentr-managed" ? ButtonVariant.accent : ButtonVariant.bordered, () @safe {
+            st.cfg.dnsProvider = "devcentr-managed";
+            st.tick = st.tick.value + 1;
+        })
+    ], null, 0f, 8f);
+
+    if (st.cfg.dnsProvider == "devcentr-managed")
+    {
+        wizardKids ~= Alert("Zero DNS setup (paid service)",
+            "Skip Cloudflare entirely with <harness>@<slug>.users.devcentr.org hosted on DevCentr. MX, SPF, DKIM, and DMARC are managed for you.",
+            AlertVariant.info);
+        wizardKids ~= ButtonWrap([
+            StyledButton("View managed plans", ButtonVariant.accent, () @trusted {
+                try { browse("https://devcentr.org/gent-mail#pricing"); } catch (Exception) {}
+            })
+        ], null, 0f, 8f);
+    }
+    else
+    {
+        wizardKids ~= VStack(
+            Label("Cloudflare Zone ID", LabelStyle.headline),
+            boundTextField(st.zoneDraft, "optional zone id").width(Length.percent(100))
+        ).spacing(4).width(Length.percent(100)).alignItems(AlignItems.Stretch);
+
+        wizardKids ~= Label("Required DNS records (tokens are read only from CLOUDFLARE_API_TOKEN):", LabelStyle.caption);
+        foreach (ref r; plan.records)
+        {
+            wizardKids ~= Label(r.type ~ "  " ~ r.name ~ "  ->  " ~ r.value, LabelStyle.secondary);
+        }
+        wizardKids ~= Separator(false);
+        wizardKids ~= Label("Explicit literal forwarding rules (never enables catch-all):", LabelStyle.caption);
+        foreach (ref rr; plan.routingRules)
+        {
+            wizardKids ~= Label(rr.fromAddress ~ "  ->  " ~ rr.forwardTo, LabelStyle.body);
+        }
+        wizardKids ~= ButtonWrap([
+            StyledButton("Check Cloudflare live", ButtonVariant.bordered, () @safe {
+                st.cfg.cloudflareZoneId = st.zoneDraft.value.strip;
+                auto chk = checkCloudflareDns(st.domainDraft.value, st.cfg.cloudflareZoneId, st.cfg.harnesses);
+                st.dnsResultText = chk.message;
+                st.tick = st.tick.value + 1;
+            }),
+            StyledButton("Preview apply", ButtonVariant.secondary, () @safe {
+                auto dry = applyCloudflareRouting(st.domainDraft.value, st.destDraft.value, st.zoneDraft.value.strip, st.cfg.harnesses, true);
+                st.dnsResultText = dry.message;
+                st.tick = st.tick.value + 1;
+            })
+        ], null, 0f, 8f);
+    }
+
+    if (st.dnsResultText.length)
+        wizardKids ~= Alert("DNS Status", st.dnsResultText, AlertVariant.info);
+
+    return settingAnchor(st.deepLink, "settings.dns.wizard", Card(wizardKids));
+}
+
+private Widget buildSettingsUpdatesTab(ref GuiState st) @trusted
+{
+    initEssentials(st);
+    auto snap = st.essentials.snapshot();
+    if (snap.autoCheckEnabled != st.updAutoCheck.value)
+        st.essentials.setAutoCheck(st.updAutoCheck.value);
+    if (snap.verboseLogging != st.updVerboseLogs.value)
+        st.essentials.setVerboseLogging(st.updVerboseLogs.value);
+
+    UpdatesDiagnosticsModel m;
+    m.appName = snap.appName;
+    m.currentVersion = snap.currentVersion;
+    m.buildId = snap.buildId;
+    m.installChannel = snap.installChannel;
+    m.updatePolicy = snap.updatePolicy;
+    m.updateStatus = snap.updateStatus;
+    m.statusMessage = snap.statusMessage;
+    m.latestVersion = snap.latestVersion;
+    m.managedCommand = snap.managedCommand;
+    m.releaseNotesUrl = snap.releaseNotesUrl;
+    m.canApply = snap.canApply;
+    m.busy = snap.busy;
+    m.osVersion = snap.osVersion;
+    m.toolkit = snap.toolkit;
+    m.daemonStatus = st.serverActive ? "loopback server active" : "standalone";
+    m.configDir = snap.configDir;
+    m.dataDir = snap.dataDir;
+    m.executablePath = snap.executablePath;
+    m.logFilePath = snap.logFilePath;
+    m.logsDir = snap.logsDir;
+
+    UpdatesDiagnosticsActions act;
+    auto ess = st.essentials;
+    act.onCheckForUpdates = () @trusted { ess.checkForUpdates(); st.tick = st.tick.value + 1; };
+    act.onCopyDebugInfo = () @trusted { ess.copyDebugInfo(); st.tick = st.tick.value + 1; };
+    act.onExportDebugDump = () @trusted { ess.exportDebugDumpFile(); st.tick = st.tick.value + 1; };
+    act.onOpenLogFile = () @trusted { ess.openLogFile(); };
+    act.onOpenLogsFolder = () @trusted { ess.openLogsFolder(); };
+    act.onOpenReleaseNotes = () @trusted {
+        try { browse("https://github.com/dev-centr/gent-mail/releases/latest"); } catch (Exception) {}
+    };
+
+    return UpdatesDiagnosticsSection(m, act, st.updAutoCheck, st.updVerboseLogs, &st.deepLink);
+}
+
+private void jumpToSetting(ref GuiState st, string targetId) @safe
+{
+    st.deepLink.jumpTo(targetId, () @safe {
+        st.screen = Screen.settings;
+        if (targetId == "settings.dns.wizard")
+            st.settingsTab = SettingsTab.dns;
+        else if (targetId == "settings.updates" || targetId == "settings.debug" || targetId == "settings.logs")
+            st.settingsTab = SettingsTab.updates;
+        else
+            st.settingsTab = SettingsTab.email;
+    });
+    st.tick = st.tick.value + 1;
+}
+
+private Widget buildSettingsWhatsNewTab(ref GuiState st) @trusted
+{
+    if (!st.releases.length)
+        st.releases = loadWhatsNewReleases();
+    auto rel = st.releases.length ? st.releases[0] : WhatsNewRelease(gentMailVersion, "Initial release.", "GitHub", "https://github.com/dev-centr/gent-mail/releases");
+
+    Widget[] kids;
+    kids ~= Card([
+        Label(appName ~ " " ~ rel.versionText, LabelStyle.caption),
+        Label("What's new in " ~ rel.versionText, LabelStyle.title2),
+        Label(rel.summary, LabelStyle.body),
+        SwitchControl(st.showWhatsNewOnUpdate, "Show What's new after updates")
+    ]);
+
+    foreach (ref it; rel.items)
+    {
+        auto target = it.settingTarget;
+        Widget[] itemKids;
+        itemKids ~= HStack(
+            Badge(it.icon, BadgeVariant.accent),
+            Label(it.title, LabelStyle.headline).flexGrow(1)
+        ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center);
+        itemKids ~= Label(it.body, LabelStyle.secondary);
+        if (target.length)
+        {
+            itemKids ~= ButtonWrap([
+                StyledButton(it.actionLabel.length ? it.actionLabel : "Open this setting", ButtonVariant.bordered, () @safe {
+                    jumpToSetting(st, target);
+                })
+            ], null, 0f, 8f);
+        }
+        kids ~= Card(itemKids);
+    }
+
+    if (rel.fullNotesUrl.length)
+    {
+        auto url = rel.fullNotesUrl;
+        kids ~= ButtonWrap([
+            StyledButton("Read the full release notes on " ~ (rel.fullNotesHost.length ? rel.fullNotesHost : "GitHub"),
+                ButtonVariant.plain, () @trusted {
+                    try { browse(url); } catch (Exception) {}
+                })
+        ], null, 0f, 8f);
+    }
+
+    return VStack(kids).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
+}
+
+private Widget buildSettingsScreen(ref GuiState st) @trusted
+{
+    auto tabBar = ButtonWrap([
+        StyledButton("Email & Harnesses", st.settingsTab == SettingsTab.email ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.settingsTab = SettingsTab.email;
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("DNS Setup Wizard", st.settingsTab == SettingsTab.dns ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.settingsTab = SettingsTab.dns;
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("Updates & Diagnostics", st.settingsTab == SettingsTab.updates ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.settingsTab = SettingsTab.updates;
+            st.tick = st.tick.value + 1;
+        }),
+        StyledButton("What's new", st.settingsTab == SettingsTab.whatsNew ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
+            st.settingsTab = SettingsTab.whatsNew;
+            st.tick = st.tick.value + 1;
+        })
+    ], null, 0f, 8f);
+
+    Widget body;
+    final switch (st.settingsTab)
+    {
+    case SettingsTab.email: body = buildSettingsEmailTab(st); break;
+    case SettingsTab.dns: body = buildSettingsDnsTab(st); break;
+    case SettingsTab.updates: body = buildSettingsUpdatesTab(st); break;
+    case SettingsTab.whatsNew: body = buildSettingsWhatsNewTab(st); break;
+    }
+
+    return ScrollArea_("settings-scroll",
+        VStack(tabBar, body).spacing(12).padding(16).width(Length.percent(100)).alignItems(AlignItems.Stretch)
+    );
+}
+
+private Widget buildRoot(ref GuiState st, float viewW, void delegate() @safe onThemeToggle) @trusted
+{
+    beginKitBuild(viewW);
+    auto topBar = buildTopBar(st, onThemeToggle);
+    Widget mainBody;
+    if (st.screen == Screen.inbox)
+    {
+        float lw = st.leftWidth.value;
+        float rw = st.rightWidth.value;
+        clampPaneWidths(viewW, lw, rw, 170f, 300f, 300f, 640f, 260f);
+        st.leftWidth = lw;
+        st.rightWidth = rw;
+        mainBody = ThreePane("gent-mail-3pane",
+            buildLeftPane(st),
+            buildCenterPane(st),
+            buildReaderPane(st),
+            st.leftWidth,
+            st.rightWidth,
+            170f, 300f, 300f, 640f, 260f
+        );
+    }
+    else
+    {
+        mainBody = buildSettingsScreen(st);
+    }
+    return VStack(topBar, Separator(false), mainBody)
+        .width(Length.percent(100))
+        .height(Length.percent(100))
+        .alignItems(AlignItems.Stretch);
+}
+
+/// Run headless Dew/DUI layout audit across Inbox + all 4 Settings tabs in light and dark modes.
+int runSelfTest() @trusted
+{
+    GuiState st;
+    st.cfg = loadConfig();
+    st.dataDir = gentMailDataDir();
+    st.store = new MailStore(":memory:");
+    scope (exit) st.store.close();
+    st.store.seedHarnesses(defaultHarnesses("example.org"));
+    MailMessage demo;
+    demo.conversationId = "conv-demo";
+    demo.harness = "agy";
+    demo.fromAddr = "antigravity@example.org";
+    demo.toAddr = "me@example.com";
+    demo.subject = "Welcome to Gent Mail";
+    demo.summary = "Follow-ups stay concise here while detailed plans live in HTML reports.";
+    demo.bodyText = "# Welcome\n\nEverything is ready.\n\n- Inbox active\n- DNS wizard ready\n";
+    demo.needsFollowup = true;
+    demo.reportId = "rpt-demo";
+    demo.reportUrl = "http://127.0.0.1:47821/reports/rpt-demo.html";
+    st.store.insertMessage(demo);
+    syncDraftsFromConfig(st);
+    refreshInbox(st);
+
+    DuiApp app;
+    app.theme.setMode(ThemeMode.dark);
+    auto sp = &st;
+    auto ap = &app;
+    app.init((ref UiBuilder ui) @trusted {
+        return buildRoot(*sp, ap.dew.width > 0 ? ap.dew.width : 1280f, () @safe {
+            sp.isDark = !sp.isDark;
+            ap.theme.setMode(sp.isDark ? ThemeMode.dark : ThemeMode.light);
+            sp.tick = sp.tick.value + 1;
+        });
+    }, null);
+
+    struct ViewCase { string name; Screen scr; SettingsTab tab; bool dark; float w; float h; }
+    ViewCase[] cases = [
+        ViewCase("inbox-dark-1280", Screen.inbox, SettingsTab.email, true, 1280f, 820f),
+        ViewCase("inbox-light-960", Screen.inbox, SettingsTab.email, false, 960f, 640f),
+        ViewCase("settings-email-dark", Screen.settings, SettingsTab.email, true, 1280f, 820f),
+        ViewCase("settings-dns-light", Screen.settings, SettingsTab.dns, false, 1280f, 820f),
+        ViewCase("settings-updates-dark", Screen.settings, SettingsTab.updates, true, 1280f, 820f),
+        ViewCase("settings-whatsnew-light", Screen.settings, SettingsTab.whatsNew, false, 1280f, 820f),
+    ];
+
+    int totalIssues = 0;
+    foreach (c; cases)
+    {
+        st.screen = c.scr;
+        st.settingsTab = c.tab;
+        st.isDark = c.dark;
+        app.theme.setMode(c.dark ? ThemeMode.dark : ThemeMode.light);
+        app.dew.syncFromFramebuffer(cast(uint) c.w, cast(uint) c.h, ScaleFactor(1, 1));
+        app.requestRebuild();
+        app.rebuild();
+        fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+        layoutTree(app.dew.ui.store, app.dew.root, app.dew.width, app.dew.height);
+        app.frame(0);
+        auto rep = auditLayout(app.dew.ui.store, app.dew.root, app.dew.list);
+        int severe = 0;
+        foreach (iss; rep)
+        {
+            if (iss.kind == LayoutIssueKind.textOverflowRight
+                || iss.kind == LayoutIssueKind.textOverflowBottom
+                || iss.kind == LayoutIssueKind.childOverflowParent
+                || iss.kind == LayoutIssueKind.zeroSizedVisible)
+            {
+                severe++;
+                stderr.writefln("[SELF-TEST %s] %s (%s)", c.name, iss.detail, iss.kind);
+            }
+        }
+        totalIssues += severe;
+        writefln("self-test %-24s issues=%d (severe=%d)", c.name, rep.length, severe);
+    }
+    stdout.flush();
+    return totalIssues == 0 ? 0 : 1;
+}
+
+int launchGui() @trusted
+{
+    version (Windows)
+    {
+        version (GentMailWindowed)
+        {
+            import gent_mail.win32_host : systemPrefersDark, Win32HostWindow;
+
+            GuiState st;
+            st.cfg = loadConfig();
+            st.dataDir = gentMailDataDir();
+            auto dbPath = buildPath(st.dataDir, "mailbox.db");
+            st.store = new MailStore(dbPath);
+            scope (exit) st.store.close();
+            st.store.seedHarnesses(st.cfg.harnesses);
+            st.serverActive = tryStartBackgroundServer(st.cfg, dbPath, st.dataDir);
+            st.releases = loadWhatsNewReleases();
+            syncDraftsFromConfig(st);
+
+            // Fresh install silently records current version; upgrade opens What's new once.
+            if (!st.cfg.lastSeenChangelogVersion.length)
+            {
+                st.cfg.lastSeenChangelogVersion = gentMailVersion;
+                saveConfig(st.cfg);
+            }
+            else if (st.cfg.showWhatsNewAfterUpdate && st.cfg.lastSeenChangelogVersion != gentMailVersion)
+            {
+                st.screen = Screen.settings;
+                st.settingsTab = SettingsTab.whatsNew;
+                st.cfg.lastSeenChangelogVersion = gentMailVersion;
+                saveConfig(st.cfg);
+            }
+
+            if (!st.cfg.hasThemeOverride)
+                st.isDark = systemPrefersDark();
+
+            refreshInbox(st);
+
+            DuiApp app;
+            app.theme.reset(st.isDark ? ThemeMode.dark : ThemeMode.light);
+            auto sp = &st;
+            auto ap = &app;
+            app.init((ref UiBuilder ui) @trusted {
+                auto root = buildRoot(*sp, ap.dew.width > 0 ? ap.dew.width : 1280f, () @safe {
+                    sp.cfg.hasThemeOverride = true;
+                    sp.isDark = !sp.isDark;
+                    sp.cfg.isDark = sp.isDark;
+                    ap.theme.setMode(sp.isDark ? ThemeMode.dark : ThemeMode.light);
+                    saveConfig(sp.cfg);
+                    sp.tick = sp.tick.value + 1;
+                });
+                fixIntrinsicSizes(ap.dew.ui.store, root.id);
+                return root;
+            }, null);
+
+            auto host = new Win32HostWindow(ap);
+            host.onSystemTheme = (bool dark) @trusted {
+                sp.cfg.hasThemeOverride = false;
+                sp.isDark = dark;
+                ap.theme.setMode(dark ? ThemeMode.dark : ThemeMode.light);
+                saveConfig(sp.cfg);
+                ap.requestRebuild();
+                host.invalidate();
+            };
+            if (!host.create(appName, 1280, 820))
+                return 1;
+            host.show();
+            return host.run();
+        }
+        else
+        {
+            stderr.writeln("This build does not include the native desktop GUI. Rebuild with `-c windowed`.");
+            return 1;
+        }
+    }
+    else
+    {
+        stderr.writeln("This build does not include the native desktop GUI. Rebuild with `-c windowed`.");
+        return 1;
+    }
+}
