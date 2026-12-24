@@ -15,14 +15,22 @@ import std.utf : toUTF16, toUTF16z;
 
 import dew;
 import dui;
+import dui.window.frame_pacer : Win32FramePacer, WM_APP_FRAME_TICK;
 import gent_mail.ui_kit;
 
 private enum UINT WM_RBUTTONUP_ = 0x0205;
+private enum UINT WM_MBUTTONDOWN_ = 0x0207;
+private enum UINT WM_MBUTTONUP_ = 0x0208;
 private enum UINT WM_CONTEXTMENU_ = 0x007B;
 private enum UINT WM_DPICHANGED_ = 0x02E0;
 private enum UINT WM_APP_RUNQUEUE = WM_APP + 1;
 private enum UINT_PTR TIMER_ANIM = 1;
 private enum UINT_PTR TIMER_TICK = 2;
+private enum UINT RDW_INVALIDATE_ = 0x0001;
+private enum UINT RDW_NOERASE_ = 0x0020;
+private enum UINT RDW_UPDATENOW_ = 0x0100;
+private enum LRESULT HTCLIENT_ = 1;
+private enum LPCWSTR IDC_SIZEALL_ = cast(LPCWSTR) 32646;
 private enum int CLEARTYPE_NATURAL_QUALITY_ = 6;
 private enum WPARAM VK_OEM_PLUS_ = 0xBB;
 private enum WPARAM VK_OEM_MINUS_ = 0xBD;
@@ -39,6 +47,7 @@ extern (Windows) nothrow @nogc
     BOOL SetProcessDPIAware();
     ulong GetTickCount64();
     BOOL GetTextExtentExPointW(HDC, LPCWSTR, int, int, LPINT, LPINT, LPSIZE);
+    BOOL RedrawWindow(HWND, const(RECT)*, HRGN, UINT);
 }
 
 private struct NamedFontEntry
@@ -293,6 +302,8 @@ final class GdiBackend : RenderBackend
     private POINT[256] pathPts;
     private float[256] pathFltX;
     private float[256] pathFltY;
+    private bool[256] pathIsMove;
+    private size_t pathSubStart;
     private size_t pathLen;
 
     this() @trusted
@@ -379,8 +390,8 @@ final class GdiBackend : RenderBackend
             case DrawOp.StrokeRect:
                 {
                     flushGdi();
-                    float r = 0;
-                    if (rrX == rrX && near(rrX, cmd.x) && near(rrY, cmd.y) && near(rrW, cmd.w) && near(rrH, cmd.h))
+                    float r = cmd.cornerRadius > 0 ? cmd.cornerRadius : 0f;
+                    if (r == 0 && rrX == rrX && near(rrX, cmd.x) && near(rrY, cmd.y) && near(rrW, cmd.w) && near(rrH, cmd.h))
                         r = rrR;
                     coverRect(cmd.x, cmd.y, cmd.w, cmd.h, r, cmd.param > 0 ? cmd.param : 1, cmd.color);
                 }
@@ -391,7 +402,12 @@ final class GdiBackend : RenderBackend
                 break;
             case DrawOp.StrokeCircle:
                 flushGdi();
-                drawLineAA(cmd.x - cmd.w, cmd.y, cmd.x + cmd.w, cmd.y, 1, cmd.color);
+                {
+                    const float rad = cmd.w;
+                    const float sw = cmd.param > 0 ? cmd.param : 1.5f;
+                    if (rad > 0)
+                        coverRect(cmd.x - rad, cmd.y - rad, rad * 2f, rad * 2f, rad, sw, cmd.color);
+                }
                 break;
             case DrawOp.Line:
                 flushGdi();
@@ -409,24 +425,80 @@ final class GdiBackend : RenderBackend
                 break;
             case DrawOp.PathBegin:
                 pathLen = 0;
+                pathSubStart = 0;
                 break;
             case DrawOp.PathMoveTo:
-            case DrawOp.PathLineTo:
-            case DrawOp.PathQuadTo:
-            case DrawOp.PathCubicTo:
                 if (pathLen < pathPts.length)
                 {
+                    pathSubStart = pathLen;
+                    pathIsMove[pathLen] = true;
                     pathFltX[pathLen] = cmd.x;
                     pathFltY[pathLen] = cmd.y;
                     pathPts[pathLen++] = POINT(cast(int)(cmd.x + 0.5f), cast(int)(cmd.y + 0.5f));
                 }
                 break;
-            case DrawOp.PathClose:
-                if (pathLen > 1 && pathLen < pathPts.length)
+            case DrawOp.PathLineTo:
+                if (pathLen < pathPts.length)
                 {
-                    pathFltX[pathLen] = pathFltX[0];
-                    pathFltY[pathLen] = pathFltY[0];
-                    pathPts[pathLen++] = pathPts[0];
+                    pathIsMove[pathLen] = (pathLen == 0);
+                    pathFltX[pathLen] = cmd.x;
+                    pathFltY[pathLen] = cmd.y;
+                    pathPts[pathLen++] = POINT(cast(int)(cmd.x + 0.5f), cast(int)(cmd.y + 0.5f));
+                }
+                break;
+            case DrawOp.PathQuadTo:
+                if (pathLen > 0)
+                {
+                    const float x0 = pathFltX[pathLen - 1];
+                    const float y0 = pathFltY[pathLen - 1];
+                    enum int segs = 6;
+                    foreach (si; 1 .. segs + 1)
+                    {
+                        if (pathLen >= pathPts.length)
+                            break;
+                        const float t = cast(float) si / cast(float) segs;
+                        const float mt = 1.0f - t;
+                        const float qx = mt * mt * x0 + 2f * mt * t * cmd.c1x + t * t * cmd.x;
+                        const float qy = mt * mt * y0 + 2f * mt * t * cmd.c1y + t * t * cmd.y;
+                        pathIsMove[pathLen] = false;
+                        pathFltX[pathLen] = qx;
+                        pathFltY[pathLen] = qy;
+                        pathPts[pathLen++] = POINT(cast(int)(qx + 0.5f), cast(int)(qy + 0.5f));
+                    }
+                }
+                break;
+            case DrawOp.PathCubicTo:
+                if (pathLen > 0)
+                {
+                    const float x0 = pathFltX[pathLen - 1];
+                    const float y0 = pathFltY[pathLen - 1];
+                    enum int segs = 8;
+                    foreach (si; 1 .. segs + 1)
+                    {
+                        if (pathLen >= pathPts.length)
+                            break;
+                        const float t = cast(float) si / cast(float) segs;
+                        const float mt = 1.0f - t;
+                        const float w0 = mt * mt * mt;
+                        const float w1 = 3f * mt * mt * t;
+                        const float w2 = 3f * mt * t * t;
+                        const float w3 = t * t * t;
+                        const float cx = w0 * x0 + w1 * cmd.c1x + w2 * cmd.c2x + w3 * cmd.x;
+                        const float cy = w0 * y0 + w1 * cmd.c1y + w2 * cmd.c2y + w3 * cmd.y;
+                        pathIsMove[pathLen] = false;
+                        pathFltX[pathLen] = cx;
+                        pathFltY[pathLen] = cy;
+                        pathPts[pathLen++] = POINT(cast(int)(cx + 0.5f), cast(int)(cy + 0.5f));
+                    }
+                }
+                break;
+            case DrawOp.PathClose:
+                if (pathLen > pathSubStart + 1 && pathLen < pathPts.length)
+                {
+                    pathIsMove[pathLen] = false;
+                    pathFltX[pathLen] = pathFltX[pathSubStart];
+                    pathFltY[pathLen] = pathFltY[pathSubStart];
+                    pathPts[pathLen++] = pathPts[pathSubStart];
                 }
                 break;
             case DrawOp.PathFill:
@@ -609,7 +681,11 @@ final class GdiBackend : RenderBackend
         if (pathLen < 2)
             return;
         foreach (i; 1 .. pathLen)
+        {
+            if (pathIsMove[i])
+                continue;
             drawLineAA(pathFltX[i - 1], pathFltY[i - 1], pathFltX[i], pathFltY[i], strokeW, c);
+        }
     }
 
     private static float clamp01(float v) @safe @nogc pure nothrow
@@ -650,15 +726,59 @@ final class GdiBackend : RenderBackend
         {
             auto br = CreateSolidBrush(col);
             auto oldBr = SelectObject(memDc, br);
-            Polygon(memDc, pathPts.ptr, cast(int) pathLen);
+            auto fillPen = CreatePen(PS_NULL, 0, col);
+            auto oldFillPen = SelectObject(memDc, fillPen);
+            size_t subStart = 0;
+            while (subStart < pathLen)
+            {
+                size_t subEnd = subStart + 1;
+                while (subEnd < pathLen && !pathIsMove[subEnd])
+                    subEnd++;
+                if (subEnd - subStart >= 3)
+                    Polygon(memDc, pathPts.ptr + subStart, cast(int)(subEnd - subStart));
+                subStart = subEnd;
+            }
+            SelectObject(memDc, oldFillPen);
+            DeleteObject(fillPen);
             SelectObject(memDc, oldBr);
             DeleteObject(br);
         }
         else
-            Polyline(memDc, pathPts.ptr, cast(int) pathLen);
+        {
+            size_t subStart = 0;
+            while (subStart < pathLen)
+            {
+                size_t subEnd = subStart + 1;
+                while (subEnd < pathLen && !pathIsMove[subEnd])
+                    subEnd++;
+                if (subEnd - subStart >= 2)
+                    Polyline(memDc, pathPts.ptr + subStart, cast(int)(subEnd - subStart));
+                subStart = subEnd;
+            }
+        }
         SelectObject(memDc, oldPen);
         DeleteObject(pen);
         gdiPending = true;
+    }
+
+    bool captureRgba(out ubyte[] rgba, out uint outW, out uint outH) @trusted
+    {
+        if (bits is null || width == 0 || height == 0)
+            return false;
+        GdiFlush();
+        outW = width;
+        outH = height;
+        const n = cast(size_t) width * height;
+        rgba.length = n * 4;
+        foreach (i; 0 .. n)
+        {
+            const uint px = bits[i];
+            rgba[i * 4 + 0] = cast(ubyte) ((px >> 16) & 0xFF);
+            rgba[i * 4 + 1] = cast(ubyte) ((px >> 8) & 0xFF);
+            rgba[i * 4 + 2] = cast(ubyte) (px & 0xFF);
+            rgba[i * 4 + 3] = 255;
+        }
+        return true;
     }
 }
 
@@ -683,6 +803,10 @@ final class Win32HostWindow
     float scale = 1.0f;
     float lastX = -1, lastY = -1;
     bool buttonHeld;
+    bool middleHeld;
+    float _lastSyncedZoom = -1f;
+    float _lastSyncedScale = -1f;
+    Win32FramePacer framePacer;
     NodeId downNode;
     int dispatchDepth;
     ulong lastFrameTick;
@@ -748,6 +872,8 @@ final class Win32HostWindow
         backend.overlays = () @trusted { return scrollThumbs(app.dew.ui.store); };
         app.dew.backend = backend;
         syncSize();
+        framePacer = new Win32FramePacer();
+        framePacer.attach(hwnd);
         SetTimer(hwnd, TIMER_TICK, 500, null);
         return true;
     }
@@ -772,6 +898,8 @@ final class Win32HostWindow
         const ph = max(1, cr.bottom - cr.top);
         gMeasureScale = effectiveScale();
         backend.overlayScale = effectiveScale();
+        _lastSyncedZoom = app.dew.userZoom;
+        _lastSyncedScale = scale;
         app.dew.syncFromFramebuffer(pw, ph, ScaleFactor(scale, scale));
         app.requestRebuild();
     }
@@ -812,8 +940,23 @@ final class Win32HostWindow
         return cast(int) msg.wParam;
     }
 
+    private void syncFramePacer() @trusted
+    {
+        if (framePacer is null || app is null)
+            return;
+        bool need = false;
+        try { need = app.hasActiveAnimations(); } catch (Exception) {}
+        framePacer.setActive(need);
+    }
+
     private void layoutForInput() @trusted
     {
+        import std.math : fabs;
+        if (app !is null && (fabs(app.dew.userZoom - _lastSyncedZoom) > 1e-4f || fabs(scale - _lastSyncedScale) > 1e-4f))
+        {
+            syncSize();
+            app.requestRebuild();
+        }
         if (app.needsRebuild)
         {
             gMeasureScale = effectiveScale();
@@ -858,28 +1001,52 @@ final class Win32HostWindow
         lastX = ev.x;
         lastY = ev.y;
         const prevHover = app.hoveredNode;
-        if (ev.phase == PointerPhase.Down)
-            downNode = hitTestBox(app.dew.ui.store, app.dew.root, ev.x, ev.y);
+        const bool wasAuto = app.scrollbars.isAutoScrolling();
         dispatchDepth++;
-        scope (exit)
-            dispatchDepth--;
-        app.pointer(ev);
+        bool handled;
+        {
+            scope (exit)
+                dispatchDepth--;
+            handled = app.pointer(ev);
+        }
         if (ev.phase == PointerPhase.Up)
         {
-            auto hit = hitTestBox(app.dew.ui.store, app.dew.root, ev.x, ev.y);
-            if (hit.valid && hit == downNode)
-            {
-                auto kind = app.dew.ui.store[hit].kind;
-                auto click = app.dew.ui.store[hit].onClick;
-                if (kind != NodeKind.Button && kind != NodeKind.CheckBox && click !is null)
-                    click();
-            }
-            downNode = NodeId.init;
-            app.requestRebuild();
+            if (!wasAuto)
+                app.requestRebuild();
             invalidate();
+            syncFramePacer();
         }
-        else if (ev.phase == PointerPhase.Down || app.hoveredNode != prevHover)
+        else if (ev.phase == PointerPhase.Down || handled || app.hoveredNode != prevHover)
+        {
             invalidate();
+            syncFramePacer();
+        }
+        if (app.scrollbars.isAutoScrolling() != wasAuto || (app.scrollbars.isAutoScrolling() && ev.phase == PointerPhase.Move))
+            setCursorForHover();
+    }
+
+    private bool setCursorForHover() @trusted
+    {
+        LPCWSTR cur = IDC_ARROW;
+        if (app !is null && lastX >= 0 && lastY >= 0)
+        {
+            final switch (app.hoveredCursor(lastX, lastY))
+            {
+            case CursorShape.Default: cur = IDC_ARROW; break;
+            case CursorShape.IBeam: cur = IDC_IBEAM; break;
+            case CursorShape.Pointer:
+            case CursorShape.Grab:
+            case CursorShape.Grabbing: cur = IDC_HAND; break;
+            case CursorShape.ResizeEW: cur = IDC_SIZEWE; break;
+            case CursorShape.ResizeNS:
+            case CursorShape.ScrollNS:
+            case CursorShape.ScrollN:
+            case CursorShape.ScrollS: cur = IDC_SIZENS; break;
+            case CursorShape.ScrollAll: cur = IDC_SIZEALL_; break;
+            }
+        }
+        SetCursor(LoadCursorW(null, cur));
+        return true;
     }
 
     private static NodeId hitTestBox(ref NodeStore store, NodeId id, float px, float py) @safe @nogc nothrow
@@ -1017,7 +1184,8 @@ final class Win32HostWindow
         case WM_MOUSEMOVE:
             {
                 const eff = effectiveScale();
-                onPointer(mouseMove(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff, buttonHeld));
+                const btn = (middleHeld && !buttonHeld) ? PointerButton.Middle : PointerButton.Left;
+                onPointer(mouseMove(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff, buttonHeld || middleHeld, btn));
             }
             return 0;
         case WM_LBUTTONDOWN:
@@ -1030,11 +1198,63 @@ final class Win32HostWindow
             }
             return 0;
         case WM_LBUTTONUP:
-            ReleaseCapture();
+            if (!middleHeld)
+                ReleaseCapture();
             buttonHeld = false;
             {
                 const eff = effectiveScale();
                 onPointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff));
+            }
+            return 0;
+        case WM_MBUTTONDOWN_:
+            SetCapture(hwnd);
+            middleHeld = true;
+            {
+                const eff = effectiveScale();
+                onPointer(mouseDown(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff, PointerButton.Middle));
+            }
+            return 0;
+        case WM_MBUTTONUP_:
+            if (!buttonHeld)
+                ReleaseCapture();
+            middleHeld = false;
+            {
+                const eff = effectiveScale();
+                onPointer(mouseUp(cast(short) LOWORD(lp) / eff, cast(short) HIWORD(lp) / eff, PointerButton.Middle));
+            }
+            return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT_)
+                return setCursorForHover() ? 1 : 0;
+            break;
+        case WM_APP_FRAME_TICK:
+            if (framePacer !is null)
+                framePacer.acknowledgeTick();
+            if (app !is null)
+            {
+                const bool moreApp = app.tickAnimations();
+                if (moreApp || app.hasActiveAnimations())
+                    RedrawWindow(hwnd, null, null, RDW_INVALIDATE_ | RDW_UPDATENOW_ | RDW_NOERASE_);
+                else
+                {
+                    if (app.needsRebuild)
+                        invalidate();
+                    if (framePacer !is null)
+                        framePacer.setActive(false);
+                }
+            }
+            return 0;
+        case WM_TIMER:
+            if (wp == TIMER_TICK)
+            {
+                import std.math : fabs;
+                if (app !is null && (fabs(app.dew.userZoom - _lastSyncedZoom) > 1e-4f || fabs(scale - _lastSyncedScale) > 1e-4f))
+                {
+                    syncSize();
+                    invalidate();
+                }
+                if (onTick !is null)
+                    onTick();
             }
             return 0;
         case WM_RBUTTONUP_:
@@ -1154,6 +1374,11 @@ final class Win32HostWindow
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
+            if (framePacer !is null)
+            {
+                framePacer.stop();
+                framePacer = null;
+            }
             KillTimer(hwnd, TIMER_TICK);
             PostQuitMessage(0);
             return 0;

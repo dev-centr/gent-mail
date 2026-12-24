@@ -12,14 +12,16 @@ import std.string : strip, toLower;
 import app_essentials;
 import dew;
 import dew.inspect : auditLayout, LayoutIssueKind;
-import devcentr.ui : AppThemeOverride, devCentrMagenta, DevCentrSidebarFooter,
-    gentMailMagentaAccent, OpenInUniConfigRow, signalAppReadyFromArgs,
+import devcentr.ui : AppThemeOverride, defaultDarkThemeId, defaultLightThemeId, devCentrMagenta, DevCentrSidebarFooter,
+    gentMailMagentaAccent, OpenInUniConfigRow, resolvePresetTokens, signalAppReadyFromArgs,
     ThemeSelectorCard, ThemeSelectorOptions, ThemeSyncClient, ThemeSyncMode;
 import dui;
 import dui.icons_lucide;
 import dui.layout.split : clampPaneWidths, ThreePane;
-import dui.layout.stack : ButtonWrap, Card, Separator;
+import dui.layout.stack : ButtonWrap, Card, SectionHeader, Separator;
 import dui.navigation.deep_link : DeepLinkController, settingAnchor;
+import dui.render_settings : RenderingSettingsCard;
+import dui.settings_shell : handleSettingsHotkeys, SettingsCategorySpec, SettingsChromeActions, SettingsShell, SettingsShellState;
 import dui.updates_diagnostics;
 
 import gent_mail.config;
@@ -92,9 +94,12 @@ struct GuiState
     WhatsNewRelease[] releases;
 
     bool isDark = true;
+    RenderPolicy renderPolicy;
+    SettingsShellState settingsShell;
     AppEssentials essentials;
     DeepLinkController deepLink;
     ThemeSyncClient themeSync;
+    void delegate() @trusted onHostInvalidate;
 }
 
 private void initThemeSync(ref GuiState st, DuiApp* appPtr = null, void delegate(bool) @trusted onThemeApplied = null) @trusted
@@ -115,6 +120,8 @@ private void initThemeSync(ref GuiState st, DuiApp* appPtr = null, void delegate
                 onThemeApplied(dark);
             if (appPtr !is null)
                 appPtr.requestRebuild();
+            if (sp.onHostInvalidate !is null)
+                sp.onHostInvalidate();
         });
     if (appPtr !is null)
     {
@@ -255,54 +262,63 @@ private Widget clickCard(Widget content, bool selected, void delegate() @safe on
 
 private string[] wrapPreviewLines(string text, size_t maxChars, size_t maxLines = 3) @safe
 {
-    import std.array : appender;
+    import std.string : split;
     if (!text.length)
         return null;
     if (maxChars < 12)
         maxChars = 12;
-    string[] lines;
-    auto cur = appender!string;
+    char[] flat;
+    flat.reserve(text.length);
     foreach (char raw; text)
+        flat ~= (raw == '\r' || raw == '\n' || raw == '\t') ? ' ' : raw;
+    string[] lines;
+    string cur;
+    foreach (word; flat.idup.split(' '))
     {
-        char ch = (raw == '\r' || raw == '\n' || raw == '\t') ? ' ' : raw;
-        if (ch == ' ' && cur.data.length == 0)
+        if (!word.length)
             continue;
-        cur.put(ch);
-        if (cur.data.length >= maxChars)
+        if (!cur.length)
         {
-            lines ~= cur.data.strip;
-            cur = appender!string;
+            cur = word;
+        }
+        else if (cur.length + 1 + word.length <= maxChars)
+        {
+            cur ~= " " ~ word;
+        }
+        else
+        {
+            lines ~= cur;
             if (lines.length >= maxLines)
-                break;
+                return lines;
+            cur = word;
         }
     }
-    if (cur.data.length && lines.length < maxLines)
-        lines ~= cur.data.strip;
+    if (cur.length && lines.length < maxLines)
+        lines ~= cur;
     return lines;
 }
 
 private Widget buildTopBar(ref GuiState st, void delegate() @safe onThemeToggle) @trusted
 {
-    auto srvLabel = st.serverActive
-        ? (":" ~ st.cfg.listenPort.to!string)
-        : ("idle :" ~ st.cfg.listenPort.to!string);
+    Widget searchBox = st.screen == Screen.settings
+        ? Container().width(180).height(30) // Disable conflicting top-bar search while Settings owns Ctrl+F / Ctrl+Shift+F
+        : SearchField(st.searchText, "Search...").width(180);
     return HStack(
-        Label(appName, LabelStyle.title3),
+        Label(appName, LabelStyle.title3).margin(0),
         Badge("v" ~ gentMailVersion, BadgeVariant.accent),
-        Badge(srvLabel, st.serverActive ? BadgeVariant.outline : BadgeVariant.secondary),
         Spacer(),
-        SearchField(st.searchText, "Search...").width(180),
+        searchBox,
         StyledButton("Inbox", st.screen == Screen.inbox ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
             st.screen = Screen.inbox;
             st.tick = st.tick.value + 1;
-        }),
+        }).margin(0),
         StyledButton("What's new", st.screen == Screen.settings && st.settingsTab == SettingsTab.whatsNew
             ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
             st.screen = Screen.settings;
             st.settingsTab = SettingsTab.whatsNew;
+            st.settingsShell.selectCategory("whatsNew");
             st.tick = st.tick.value + 1;
-        }),
-        ThemeToggleButton(st.isDark, onThemeToggle)
+        }).margin(0)
     ).spacing(8).paddingXY(12, 8).height(44f).width(Length.percent(100)).alignItems(AlignItems.Center);
 }
 
@@ -586,7 +602,7 @@ private Widget buildReaderPane(ref GuiState st) @trusted
 private Widget buildSettingsEmailTab(ref GuiState st) @trusted
 {
     auto mirrorCard = settingAnchor(st.deepLink, "settings.email.mirror", Card([
-        Label("Email Mirroring & Invalidation", LabelStyle.title3),
+        SectionHeader("Email Mirroring & Invalidation"),
         Label("Mirror follow-up summaries to your inbox and clear stale messages when a later turn resolves them.", LabelStyle.secondary),
         SwitchControl(st.emailMirror, "Mirror follow-ups to external email"),
         SwitchControl(st.autoDeleteInvalidated, "Trash mirrored emails when invalidated"),
@@ -622,7 +638,7 @@ private Widget buildSettingsEmailTab(ref GuiState st) @trusted
     ]));
 
     auto srvCard = settingAnchor(st.deepLink, "settings.server.port", Card([
-        Label("Loopback HTML Report Server", LabelStyle.title3),
+        SectionHeader("Loopback HTML Report Server"),
         Label("Serves the three-panel web app, JSON API, and standalone HTML reports locally.", LabelStyle.secondary),
         HStack(
             Label("Listen Port", LabelStyle.headline).width(150),
@@ -659,11 +675,7 @@ private Widget buildSettingsDnsTab(ref GuiState st) @trusted
     auto plan = buildDnsPlan(st.domainDraft.value, st.destDraft.value, st.cfg.dnsProvider, st.cfg.harnesses);
 
     Widget[] wizardKids;
-    wizardKids ~= HStack(
-        Label("DNS & Email Routing Wizard", LabelStyle.title3),
-        Spacer(),
-        Badge("No catch-all", BadgeVariant.outline)
-    ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center);
+    wizardKids ~= SectionHeader("DNS & Email Routing Wizard", Badge("No catch-all", BadgeVariant.outline));
 
     wizardKids ~= ButtonWrap([
         StyledButton("Cloudflare (Own Domain)", st.cfg.dnsProvider == "cloudflare" ? ButtonVariant.accent : ButtonVariant.bordered, () @safe {
@@ -799,7 +811,7 @@ private Widget buildSettingsWhatsNewTab(ref GuiState st) @trusted
     kids ~= Card([
         Label(appName ~ " " ~ rel.versionText, LabelStyle.caption),
         Label("What's new in " ~ rel.versionText, LabelStyle.title2),
-        Label(rel.summary, LabelStyle.body),
+        Label(rel.summary, LabelStyle.body).wrap(true).width(Length.percent(100)),
         SwitchControl(st.showWhatsNewOnUpdate, "Show What's new after updates")
     ]);
 
@@ -810,9 +822,9 @@ private Widget buildSettingsWhatsNewTab(ref GuiState st) @trusted
         Widget[] itemKids;
         itemKids ~= HStack(
             Badge(it.icon, BadgeVariant.accent),
-            Label(it.title, LabelStyle.headline).flexGrow(1)
+            Label(it.title, LabelStyle.headline).wrap(true).flexGrow(1)
         ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center);
-        itemKids ~= Label(it.body, LabelStyle.secondary);
+        itemKids ~= Label(it.body, LabelStyle.secondary).wrap(true).width(Length.percent(100));
         if (target.length)
         {
             itemKids ~= ButtonWrap([
@@ -834,68 +846,89 @@ private Widget buildSettingsWhatsNewTab(ref GuiState st) @trusted
     return VStack(kids).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
 }
 
-private Widget buildSettingsAppearanceTab(ref GuiState st) @trusted
+private Widget buildSettingsAppearanceTab(ref GuiState st, float availW = 680f) @trusted
 {
     initThemeSync(st);
     ThemeSelectorOptions sopts;
     sopts.showFullPaletteByDefault = false;
-    sopts.chromaToggleLabel = "Magenta accent chrome (borders, text, focus, icons)";
-    sopts.maxWidth = 560f;
+    sopts.accentLabel = "Accent Color";
+    sopts.maxWidth = availW;
     return VStack(
         ThemeSelectorCard(st.themeSync, sopts, () @trusted { st.tick = st.tick.value + 1; }),
-        Card([
-            Label("Unified Configuration", LabelStyle.title3),
-            Label("Open Gent Mail's config.kdl directly inside UniConfig Config Panel.", LabelStyle.secondary),
-            OpenInUniConfigRow(lucideSettings(), () @trusted {
-                const cfgPath = buildPath(gentMailConfigDir(), "config.kdl");
-                try { browse(cfgPath); } catch (Exception) {}
-            })
-        ])
+        RenderingSettingsCard(st.renderPolicy, (RenderPolicy next) @trusted {
+            st.renderPolicy = next;
+            st.tick = st.tick.value + 1;
+        }, &st.deepLink, "settings.rendering", availW)
     ).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
 }
 
-private Widget buildSettingsScreen(ref GuiState st) @trusted
+private SettingsTab settingsTabFromId(string id) @safe pure nothrow
 {
-    auto tabBar = ButtonWrap([
-        StyledButton("Back to Inbox", ButtonVariant.bordered, () @safe {
-            st.screen = Screen.inbox;
-            st.tick = st.tick.value + 1;
-        }),
-        StyledButton("Appearance", st.settingsTab == SettingsTab.appearance ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
-            st.settingsTab = SettingsTab.appearance;
-            st.tick = st.tick.value + 1;
-        }),
-        StyledButton("Email & Harnesses", st.settingsTab == SettingsTab.email ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
-            st.settingsTab = SettingsTab.email;
-            st.tick = st.tick.value + 1;
-        }),
-        StyledButton("DNS Setup Wizard", st.settingsTab == SettingsTab.dns ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
-            st.settingsTab = SettingsTab.dns;
-            st.tick = st.tick.value + 1;
-        }),
-        StyledButton("Updates & Diagnostics", st.settingsTab == SettingsTab.updates ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
-            st.settingsTab = SettingsTab.updates;
-            st.tick = st.tick.value + 1;
-        }),
-        StyledButton("What's new", st.settingsTab == SettingsTab.whatsNew ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
-            st.settingsTab = SettingsTab.whatsNew;
-            st.tick = st.tick.value + 1;
-        })
-    ], null, 0f, 8f);
+    switch (id)
+    {
+    case "appearance": return SettingsTab.appearance;
+    case "email": return SettingsTab.email;
+    case "dns": return SettingsTab.dns;
+    case "updates": return SettingsTab.updates;
+    case "whatsNew": return SettingsTab.whatsNew;
+    default: return SettingsTab.appearance;
+    }
+}
+
+private string settingsIdFromTab(SettingsTab t) @safe pure nothrow
+{
+    final switch (t)
+    {
+    case SettingsTab.appearance: return "appearance";
+    case SettingsTab.email: return "email";
+    case SettingsTab.dns: return "dns";
+    case SettingsTab.updates: return "updates";
+    case SettingsTab.whatsNew: return "whatsNew";
+    }
+}
+
+private Widget buildSettingsScreen(ref GuiState st, float viewW = 1280f, void delegate() @safe onThemeToggle = null) @trusted
+{
+    static immutable SettingsCategorySpec[5] cats = [
+        SettingsCategorySpec("appearance", "Appearance", "Themes, accents, and 2D/font rendering.", null, "Find appearance settings…"),
+        SettingsCategorySpec("email", "Email & Harnesses", "Mirroring, invalidation, and loopback server port.", null, "Filter email settings…"),
+        SettingsCategorySpec("dns", "DNS Setup Wizard", "Cloudflare and explicit literal forwarding rules.", null, "Filter DNS settings…"),
+        SettingsCategorySpec("updates", "Updates & Diagnostics", "Version, updates, debug info, and logs.", null, "Filter updates settings…"),
+        SettingsCategorySpec("whatsNew", "What's new", "Release highlights for Gent Mail.", null, "Filter highlights…"),
+    ];
+    st.settingsShell.activeCategoryId = settingsIdFromTab(st.settingsTab);
+    const float bodyAvailW = max(320f, viewW - 236f - 64f);
 
     Widget body;
     final switch (st.settingsTab)
     {
-    case SettingsTab.appearance: body = buildSettingsAppearanceTab(st); break;
+    case SettingsTab.appearance: body = buildSettingsAppearanceTab(st, bodyAvailW); break;
     case SettingsTab.email: body = buildSettingsEmailTab(st); break;
     case SettingsTab.dns: body = buildSettingsDnsTab(st); break;
     case SettingsTab.updates: body = buildSettingsUpdatesTab(st); break;
     case SettingsTab.whatsNew: body = buildSettingsWhatsNewTab(st); break;
     }
 
-    return ScrollArea_("settings-scroll",
-        VStack(tabBar, body).spacing(12).padding(16).width(Length.percent(100)).alignItems(AlignItems.Stretch)
-    );
+    SettingsChromeActions acts;
+    acts.onBack = () @safe {
+        st.screen = Screen.inbox;
+        st.tick = st.tick.value + 1;
+    };
+    acts.backLabel = "Back to Inbox";
+    acts.onOpenUniConfig = () @trusted {
+        const cfgPath = buildPath(gentMailConfigDir(), "config.kdl");
+        try { browse(cfgPath); } catch (Exception) {}
+    };
+    acts.onToggleLightDark = onThemeToggle;
+    acts.isDark = st.isDark;
+    acts.title = "Settings";
+    acts.appBadge = "Gent Mail";
+
+    return SettingsShell(cats[], st.settingsShell, body, acts, (string catId) @safe {
+        if (catId.length)
+            st.settingsTab = settingsTabFromId(catId);
+        st.tick = st.tick.value + 1;
+    }, null, 236f, true, true);
 }
 
 private Widget buildRoot(ref GuiState st, float viewW, void delegate() @safe onThemeToggle) @trusted
@@ -921,7 +954,7 @@ private Widget buildRoot(ref GuiState st, float viewW, void delegate() @safe onT
     }
     else
     {
-        mainBody = buildSettingsScreen(st);
+        mainBody = buildSettingsScreen(st, viewW, onThemeToggle);
     }
     return VStack(topBar, Separator(false), mainBody)
         .width(Length.percent(100))
@@ -1009,6 +1042,105 @@ int runSelfTest() @trusted
     return totalIssues == 0 ? 0 : 1;
 }
 
+int dumpVisualShots(string outDir) @trusted
+{
+    version (Windows)
+    {
+        import dew.screenshot : encodeRgbaToPng;
+        import gent_mail.win32_host : GdiBackend;
+        import std.file : mkdirRecurse, write;
+
+        mkdirRecurse(outDir);
+
+        GuiState st;
+        st.cfg = loadConfig();
+        st.dataDir = gentMailDataDir();
+        st.store = new MailStore(":memory:");
+        scope (exit) st.store.close();
+        st.store.seedHarnesses(defaultHarnesses("example.org"));
+        MailMessage demo;
+        demo.conversationId = "conv-demo";
+        demo.harness = "agy";
+        demo.fromAddr = "antigravity@example.org";
+        demo.toAddr = "me@example.com";
+        demo.subject = "Verify Gent Mail visual polish";
+        demo.summary = "Crisp magnifying glass search icon, no :47821 tag, and SettingsShell.";
+        demo.bodyText = "# Welcome\n\nAll visual updates are live.\n";
+        demo.needsFollowup = true;
+        demo.reportId = "rpt-demo";
+        demo.reportUrl = "http://127.0.0.1:47821/reports/rpt-demo.html";
+        st.store.insertMessage(demo);
+        syncDraftsFromConfig(st);
+        refreshInbox(st);
+
+        auto backend = new GdiBackend();
+        DuiApp app;
+        auto sp = &st;
+        auto ap = &app;
+        app.init((ref UiBuilder ui) @trusted {
+            auto root = buildRoot(*sp, ap.dew.width > 0 ? ap.dew.width : 1280f, () @safe {
+                sp.isDark = !sp.isDark;
+                ap.theme.setMode(sp.isDark ? ThemeMode.dark : ThemeMode.light);
+                sp.tick = sp.tick.value + 1;
+            });
+            return root;
+        }, backend);
+        initThemeSync(st, ap);
+
+        void snap(string name, Screen scr, SettingsTab tab, bool dark, float w, float h, bool focusTheme = false)
+        {
+            st.screen = scr;
+            st.settingsTab = tab;
+            st.isDark = dark;
+            app.theme.setMode(dark ? ThemeMode.dark : ThemeMode.light);
+            if (st.themeSync !is null)
+                app.theme.setTokens(resolvePresetTokens(
+                    dark ? defaultDarkThemeId : defaultLightThemeId, dark, gentMailMagentaAccent(dark)), 0f);
+            app.dew.syncFromFramebuffer(cast(uint) w, cast(uint) h, ScaleFactor(1, 1));
+            backend.resize(cast(uint) w, cast(uint) h);
+            app.requestRebuild();
+            app.rebuild();
+            fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+            layoutTree(app.dew.ui.store, app.dew.root, w, h);
+            if (focusTheme)
+            {
+                app.dew.pointers.focusVisible = true;
+                foreach (i, ref n; app.dew.ui.store.nodes)
+                    if (n.focusable && n.kind == NodeKind.HStack && n.h == 28f)
+                    {
+                        app.dew.focus(NodeId(cast(uint) i), true);
+                        break;
+                    }
+            }
+            else
+            {
+                app.dew.pointers.focusVisible = false;
+            }
+            backend.clearColor = app.theme.current.colors.windowBackground;
+            app.frame(0);
+            ubyte[] rgba;
+            uint pw, ph;
+            if (backend.captureRgba(rgba, pw, ph))
+            {
+                auto p = buildPath(outDir, name);
+                write(p, encodeRgbaToPng(rgba, pw, ph));
+                writefln("shot: %s (%dx%d)", p, pw, ph);
+            }
+        }
+
+        snap("gentmail_inbox_dark.png", Screen.inbox, SettingsTab.appearance, true, 1280f, 820f);
+        snap("gentmail_settings_appear_dark.png", Screen.settings, SettingsTab.appearance, true, 1280f, 820f, true);
+        snap("gentmail_settings_appear_light.png", Screen.settings, SettingsTab.appearance, false, 1280f, 820f);
+        snap("gentmail_settings_appear_narrow_dark.png", Screen.settings, SettingsTab.appearance, true, 760f, 640f);
+        stdout.flush();
+        return 0;
+    }
+    else
+    {
+        return 1;
+    }
+}
+
 int launchGui() @trusted
 {
     version (Windows)
@@ -1070,6 +1202,24 @@ int launchGui() @trusted
             }, null);
 
             auto host = new Win32HostWindow(ap);
+            st.onHostInvalidate = () @trusted { host.invalidate(); };
+            host.onKeyPre = (KeyEvent ev) @trusted {
+                if (sp.screen == Screen.settings)
+                {
+                    return handleSettingsHotkeys(ev, sp.settingsShell, (string fk) @safe {
+                        foreach (i, ref n; ap.dew.ui.store.nodes)
+                            if (n.focusKey == fk)
+                            {
+                                ap.dew.focus(NodeId(cast(uint) i), true);
+                                return;
+                            }
+                    }, () @safe {
+                        sp.screen = Screen.inbox;
+                        sp.tick = sp.tick.value + 1;
+                    });
+                }
+                return false;
+            };
             host.onCustomMessage = (uint msg) @trusted {
                 return sp.themeSync !is null && sp.themeSync.handleWin32Message(msg);
             };

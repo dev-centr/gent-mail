@@ -16,7 +16,7 @@ import prohelp.intercept : interceptHelp;
 
 import gent_mail;
 import gent_mail.console_attach : attachParentConsoleIfAny;
-import gent_mail.gui : launchGui, runSelfTest;
+import gent_mail.gui : dumpVisualShots, launchGui, runSelfTest;
 
 private immutable string embeddedHelpKdl = import("help.kdl");
 
@@ -71,6 +71,8 @@ int main(string[] args)
     }
     if (args[1] == "--self-test")
         return runSelfTest();
+    if (args[1].startsWith("--dump-shots="))
+        return dumpVisualShots(args[1]["--dump-shots=".length .. $]);
 
     auto helpCfg = InterceptConfig.fromContent(embeddedHelpKdl, "help.kdl").withVersion(gentMailVersion);
     auto helpRes = interceptHelp(args, helpCfg);
