@@ -692,6 +692,7 @@ final class Win32HostWindow
     bool delegate(KeyEvent) @safe onKeyPre;
     void delegate() onTick;
     void delegate(bool dark) onSystemTheme;
+    bool delegate(uint msg) onCustomMessage;
 
     this(DuiApp* appPtr) @trusted
     {
@@ -1137,6 +1138,8 @@ final class Win32HostWindow
             }
             return 0;
         case WM_SETTINGCHANGE:
+            if (onCustomMessage !is null && onCustomMessage(msg))
+                return 0;
             if (onSystemTheme !is null)
                 onSystemTheme(systemPrefersDark());
             break;
@@ -1155,6 +1158,8 @@ final class Win32HostWindow
             PostQuitMessage(0);
             return 0;
         default:
+            if (onCustomMessage !is null && onCustomMessage(msg))
+                return 0;
             break;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);

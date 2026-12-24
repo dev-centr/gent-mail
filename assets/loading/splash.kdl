@@ -1,0 +1,6 @@
+splash {
+    name "Gent Mail"
+    subtitle "Opening agent inbox…"
+    accent "#E0249A"
+    style "orbital"
+}

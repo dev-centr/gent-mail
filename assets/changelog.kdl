@@ -1,3 +1,23 @@
+release "0.2.0" {
+    summary "Aligned to the DevCentr Design System with DUI 0.4.0 zero-jitter sidebar, pointer cursors, Magenta Luma+Chroma accent chrome, and frame-synced ecosystem theming."
+    full-notes-host "GitHub"
+    full-notes-url "https://github.com/dev-centr/gent-mail/releases/tag/v0.2.0"
+    item {
+        icon "sparkles"
+        title "Magenta Luma+Chroma accent & frame-synced theme"
+        body "Gent Mail now follows DevCentr Home's System Light/Dark mode on the exact same VBlank frame while tinting borders, text, focus rings, and icons with Magenta (#E0249A)."
+        setting-target "settings.appearance"
+        action-label "Open this setting"
+    }
+    item {
+        icon "refresh"
+        title "Zero-jitter sidebar & bottom-left Settings"
+        body "Mailbox and harness rows use DUI 0.4.0 NavRow with pointer cursors, fixed heights, and bottom-left Settings containing Open in UniConfig…"
+        setting-target "settings.appearance"
+        action-label "Open this setting"
+    }
+}
+
 release "0.1.0" {
     summary "A three-panel follow-up inbox, standalone HTML reports, per-harness email routing, and replies delivered through agent-bus."
     full-notes-host "GitHub"

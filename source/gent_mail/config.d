@@ -293,7 +293,7 @@ unittest
     assert(addressForHarness(loaded, "agy") == "antigravity@example.org");
 
     auto rels = loadWhatsNewReleases();
-    assert(rels.length >= 1);
-    assert(rels[0].versionText == "0.1.0");
-    assert(rels[0].items.length == 4);
+    assert(rels.length >= 2);
+    assert(rels[0].versionText == "0.2.0");
+    assert(rels[0].items.length >= 2);
 }

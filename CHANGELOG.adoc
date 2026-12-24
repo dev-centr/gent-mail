@@ -1,6 +1,15 @@
 = Changelog
 :toclevels: 2
 
+== 0.2.0 (2026-12-23)
+
+* Adopted `dlang-supplemental/dui` `0.4.0` and `dev-centr/devcentr-ui` `0.1.0`:
+** Zero-jitter `NavRow` sidebar with `CursorShape.Pointer` and bottom-left `Settings` only (with **Open in UniConfig…** inside Settings).
+** Fixed `foreach` closure capture bugs across harnesses, message list, and What's new cards.
+** Layered Gent Mail's signature **Magenta** (`#E0249A`) Luma+Chroma accent across borders, text, focus ring, and icons on top of the frame-synced ecosystem theme.
+** Added **Appearance** Settings tab with shared Monitor/Sun/Moon `ThemeSelectorCard`, Magenta toggle, and per-app theme override while keeping Light/Dark frame-synced.
+** Added `assets/loading/splash.kdl` and `signalAppReadyFromArgs`.
+
 == 0.1.0 (2026-12-23)
 
 * Initial release of Gent Mail (`dev-centr/gent-mail`). See link:changelog-details/2026-12-23%20-%20initial%20release.adoc[release details].

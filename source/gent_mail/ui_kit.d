@@ -239,12 +239,8 @@ ThumbRect[] scrollThumbs(ref NodeStore store) @trusted
     return r;
 }
 
-Widget ClickRow(Widget content, bool selected, ClickHandler onClick) @trusted
-{
-    auto row = HStack(content).paddingXY(10, 6).spacing(8).alignItems(AlignItems.Center)
-        .width(Length.percent(100)).focusable().onClick(onClick);
-    return hintSurface(row, selected ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 6);
-}
+public import dui.controls.button : ClickRow;
+public import dui.navigation.sidebar : NavRow;
 
 Widget LongCol(Widget[] rows, float spacingPx = 6f) @trusted
 {
