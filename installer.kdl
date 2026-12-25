@@ -1,6 +1,6 @@
 installer {
     name "GentMail"
-    version "0.2.0"
+    version "0.4.0"
     id "DevCentr.GentMail"
     publisher "DevCentr"
     description "Local agent follow-up inbox, HTML report server, and per-harness email bridge"
@@ -11,7 +11,7 @@ installer {
     shim-scope "user"
     extras {
         installDir "$LOCALAPPDATA\\Programs\\DevCentr\\GentMail"
-        outFile "GentMail-0.2.0-windows-x64-setup.exe"
+        outFile "GentMail-0.4.0-windows-x64-setup.exe"
         startMenuName "Gent Mail"
         startMenuComment "Agent follow-up inbox, HTML reports, and email bridge"
         iconFile "gent-mail.ico"
@@ -23,6 +23,9 @@ installer {
         file "gent-mail.exe"
         file "sqlite3.dll"
         file "gent-mail.ico"
+        file "GoogleSans.ttf"
+        file "GoogleSans-Italic.ttf"
+        file "OFL.txt"
         file "LICENSE"
         file "README.adoc"
     }

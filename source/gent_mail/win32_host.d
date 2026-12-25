@@ -15,6 +15,8 @@ import std.utf : toUTF16, toUTF16z;
 
 import dew;
 import dui;
+import dui.window.font_defaults : loadDuiDefaultFonts, resolveDuiDefaultFontFamily;
+import dui.window.frame_chrome : syncNativeWindowFrame;
 import dui.window.frame_pacer : Win32FramePacer, WM_APP_FRAME_TICK;
 import gent_mail.ui_kit;
 
@@ -64,14 +66,10 @@ private __gshared size_t gNamedFontCount;
 private __gshared HFONT[2][257] gDefaultFontCache;
 private __gshared HDC gMeasureDc;
 private __gshared float gMeasureScale = 1.0f;
-private __gshared const(char)[] gDefaultUiFont;
 
 private const(char)[] resolveDefaultUiFont() @trusted @nogc nothrow
 {
-    if (gDefaultUiFont.length)
-        return gDefaultUiFont;
-    gDefaultUiFont = "Segoe UI";
-    return gDefaultUiFont;
+    return resolveDuiDefaultFontFamily();
 }
 
 private HFONT fontFor(int px, bool bold, const(char)[] family = null) @trusted @nogc nothrow
@@ -253,6 +251,7 @@ float gdiTextMeasure(const(char)[] text, float fontSize, bool bold) @trusted @no
 
 void installGdiTextMeasure() @trusted
 {
+    loadDuiDefaultFonts();
     if (gMeasureDc is null)
     {
         gMeasureDc = CreateCompatibleDC(null);
@@ -872,10 +871,19 @@ final class Win32HostWindow
         backend.overlays = () @trusted { return scrollThumbs(app.dew.ui.store); };
         app.dew.backend = backend;
         syncSize();
+        syncThemeChrome();
         framePacer = new Win32FramePacer();
         framePacer.attach(hwnd);
         SetTimer(hwnd, TIMER_TICK, 500, null);
         return true;
+    }
+
+    void syncThemeChrome() @trusted nothrow
+    {
+        if (hwnd is null || app is null)
+            return;
+        backend.clearColor = app.theme.targetTokens().colors.windowBackground;
+        syncNativeWindowFrame(cast(void*) hwnd, app.theme);
     }
 
     private static float dpiFor(HWND h) @trusted nothrow

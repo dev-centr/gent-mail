@@ -115,7 +115,10 @@ private void initThemeSync(ref GuiState st, DuiApp* appPtr = null, void delegate
         (ThemeTokens nextTokens, bool dark, long) @trusted {
             sp.isDark = dark;
             if (appPtr !is null)
-                appPtr.theme.setTokens(nextTokens, 0f);
+            {
+                appPtr.theme.setTokens(nextTokens, dark ? ThemeMode.dark : ThemeMode.light, 0f);
+                appPtr.dew.windowBackground = nextTokens.colors.windowBackground;
+            }
             if (onThemeApplied !is null)
                 onThemeApplied(dark);
             if (appPtr !is null)
@@ -128,7 +131,8 @@ private void initThemeSync(ref GuiState st, DuiApp* appPtr = null, void delegate
         bool dark;
         auto initToks = st.themeSync.resolveCurrentTokens(dark);
         st.isDark = dark;
-        appPtr.theme.setTokens(initToks, 0f);
+        appPtr.theme.setTokens(initToks, dark ? ThemeMode.dark : ThemeMode.light, 0f);
+        appPtr.dew.windowBackground = initToks.colors.windowBackground;
     }
 }
 
@@ -260,42 +264,44 @@ private Widget clickCard(Widget content, bool selected, void delegate() @safe on
     return hintSurface(box, selected ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 8);
 }
 
-private string[] wrapPreviewLines(string text, size_t maxChars, size_t maxLines = 3) @safe
+private string truncatePreview(string text, size_t maxChars = 140) @safe
 {
-    import std.string : split;
+    import std.utf : stride;
     if (!text.length)
-        return null;
-    if (maxChars < 12)
-        maxChars = 12;
+        return "";
     char[] flat;
-    flat.reserve(text.length);
-    foreach (char raw; text)
-        flat ~= (raw == '\r' || raw == '\n' || raw == '\t') ? ' ' : raw;
-    string[] lines;
-    string cur;
-    foreach (word; flat.idup.split(' '))
+    flat.reserve(min(text.length, maxChars + 8));
+    bool prevSpace = false;
+    size_t i = 0;
+    size_t chars = 0;
+    while (i < text.length)
     {
-        if (!word.length)
+        const ch = text[i];
+        if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ')
+        {
+            if (!prevSpace && flat.length)
+            {
+                flat ~= ' ';
+                chars++;
+                prevSpace = true;
+            }
+            i++;
             continue;
-        if (!cur.length)
-        {
-            cur = word;
         }
-        else if (cur.length + 1 + word.length <= maxChars)
+        prevSpace = false;
+        const step = stride(text, i);
+        const end = min(i + step, text.length);
+        flat ~= text[i .. end];
+        i = end;
+        chars++;
+        if (chars >= maxChars)
         {
-            cur ~= " " ~ word;
-        }
-        else
-        {
-            lines ~= cur;
-            if (lines.length >= maxLines)
-                return lines;
-            cur = word;
+            if (i < text.length)
+                flat ~= "…";
+            break;
         }
     }
-    if (cur.length && lines.length < maxLines)
-        lines ~= cur;
-    return lines;
+    return flat.idup.strip;
 }
 
 private Widget buildTopBar(ref GuiState st, void delegate() @safe onThemeToggle) @trusted
@@ -420,17 +426,18 @@ private Widget buildCenterPane(ref GuiState st) @trusted
             bool sel = (mid == st.selectedId);
             auto badgeVar = m.status == MessageStatus.needsFollowup ? BadgeVariant.accent
                 : (m.status == MessageStatus.invalidated ? BadgeVariant.outline : BadgeVariant.secondary);
-            auto summaryText = m.summary.length ? m.summary : m.bodyText;
+            auto summaryText = truncatePreview(m.summary.length ? m.summary : m.bodyText, 140);
             Widget[] lineWidgets;
             lineWidgets ~= HStack(
                 Badge(harnessDisplayName(m.harness), BadgeVariant.secondary),
                 Spacer(),
                 Badge(m.status, badgeVar)
             ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center);
-            foreach (tl; wrapPreviewLines(m.subject.length ? m.subject : "Follow-up", 22, 2))
-                lineWidgets ~= Label(tl, LabelStyle.headline);
-            foreach (sl; wrapPreviewLines(summaryText, 24, 2))
-                lineWidgets ~= Label(sl, LabelStyle.secondary);
+            lineWidgets ~= Label(m.subject.length ? m.subject : "Follow-up", LabelStyle.headline)
+                .wrap(true).width(Length.percent(100));
+            if (summaryText.length)
+                lineWidgets ~= Label(summaryText, LabelStyle.secondary)
+                    .wrap(true).width(Length.percent(100));
             if (m.reportId.length)
                 lineWidgets ~= Label("HTML report", LabelStyle.caption);
 
@@ -451,8 +458,9 @@ private Widget buildReaderPane(ref GuiState st) @trusted
     {
         return VStack(
             Card([
-                Label("Select a message", LabelStyle.title3),
-                Label("Pick a follow-up from the middle stream to inspect its chat deeplink, reply via agent-bus, or preview the attached HTML report.", LabelStyle.secondary),
+                Label("Select a message", LabelStyle.title3).wrap(true).width(Length.percent(100)),
+                Label("Pick a follow-up from the middle stream to inspect its chat deeplink, reply via agent-bus, or preview the attached HTML report.", LabelStyle.secondary)
+                    .wrap(true).width(Length.percent(100)),
                 ButtonWrap([
                     StyledButton("Open Web 3-Pane", ButtonVariant.secondary, () @trusted {
                         try { browse("http://" ~ st.cfg.listenHost ~ ":" ~ st.cfg.listenPort.to!string ~ "/"); } catch (Exception) {}
@@ -499,9 +507,9 @@ private Widget buildReaderPane(ref GuiState st) @trusted
             Badge(m.status, BadgeVariant.outline),
             Spacer()
         ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center),
-        Label(m.subject.length ? m.subject : "Follow-up", LabelStyle.title3),
-        Label("From: " ~ m.fromAddr, LabelStyle.caption),
-        HStack(actionBtns).spacing(6).alignItems(AlignItems.Center)
+        Label(m.subject.length ? m.subject : "Follow-up", LabelStyle.title3).wrap(true).width(Length.percent(100)),
+        Label("From: " ~ m.fromAddr, LabelStyle.caption).wrap(true).width(Length.percent(100)),
+        ButtonWrap(actionBtns, null, 0f, 6f)
     ]);
 
     auto tabRow = HStack(
@@ -521,11 +529,11 @@ private Widget buildReaderPane(ref GuiState st) @trusted
     if (st.readerTab == ReaderTab.message)
     {
         Widget[] bodyKids;
-        foreach (sl; wrapPreviewLines(m.summary.length ? m.summary : m.bodyText, 34, 4))
-            bodyKids ~= Label(sl, LabelStyle.body);
+        auto mainBodyText = m.summary.length ? m.summary : m.bodyText;
+        if (mainBodyText.length)
+            bodyKids ~= Label(mainBodyText, LabelStyle.body).wrap(true).width(Length.percent(100));
         if (m.bodyText.length && m.bodyText != m.summary)
-            foreach (bl; wrapPreviewLines(m.bodyText, 36, 4))
-                bodyKids ~= Label(bl, LabelStyle.secondary);
+            bodyKids ~= Label(m.bodyText, LabelStyle.secondary).wrap(true).width(Length.percent(100));
         if (m.replyText.length)
             bodyKids ~= Alert("Your reply", m.replyText, AlertVariant.info);
         if (m.invalidatedReason.length)
@@ -567,28 +575,30 @@ private Widget buildReaderPane(ref GuiState st) @trusted
                     try { browse(m.reportUrl.length ? m.reportUrl : m.reportPath); } catch (Exception) {}
                 })
             ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center);
-            rptKids ~= Label(m.reportUrl.length ? m.reportUrl : m.reportPath, LabelStyle.caption);
+            rptKids ~= Label(m.reportUrl.length ? m.reportUrl : m.reportPath, LabelStyle.caption)
+                .wrap(true).width(Length.percent(100));
             auto parsed = parseReportPreview(m.bodyText.length ? m.bodyText : m.summary);
             foreach (ref sec; parsed)
             {
-                if (sec.kind == "h1") rptKids ~= Label(sec.text, LabelStyle.title2);
-                else if (sec.kind == "h2") rptKids ~= Label(sec.text, LabelStyle.title3);
-                else if (sec.kind == "h3") rptKids ~= Label(sec.text, LabelStyle.headline);
+                if (sec.kind == "h1") rptKids ~= Label(sec.text, LabelStyle.title2).wrap(true).width(Length.percent(100));
+                else if (sec.kind == "h2") rptKids ~= Label(sec.text, LabelStyle.title3).wrap(true).width(Length.percent(100));
+                else if (sec.kind == "h3") rptKids ~= Label(sec.text, LabelStyle.headline).wrap(true).width(Length.percent(100));
                 else if (sec.kind == "quote") rptKids ~= Alert("Note", sec.text, AlertVariant.info);
                 else if (sec.kind == "list")
                 {
                     foreach (it; sec.items)
-                        rptKids ~= Label("• " ~ it, LabelStyle.body);
+                        rptKids ~= Label("• " ~ it, LabelStyle.body).wrap(true).width(Length.percent(100));
                 }
                 else if (sec.kind == "code")
                     rptKids ~= Alert("Snippet", sec.text, AlertVariant.info);
                 else
-                    rptKids ~= Label(sec.text, LabelStyle.body);
+                    rptKids ~= Label(sec.text, LabelStyle.body).wrap(true).width(Length.percent(100));
             }
         }
         else
         {
-            rptKids ~= Label("No standalone HTML report attached to this message.", LabelStyle.secondary);
+            rptKids ~= Label("No standalone HTML report attached to this message.", LabelStyle.secondary)
+                .wrap(true).width(Length.percent(100));
         }
         contentBody = Card(rptKids);
     }
@@ -603,7 +613,8 @@ private Widget buildSettingsEmailTab(ref GuiState st) @trusted
 {
     auto mirrorCard = settingAnchor(st.deepLink, "settings.email.mirror", Card([
         SectionHeader("Email Mirroring & Invalidation"),
-        Label("Mirror follow-up summaries to your inbox and clear stale messages when a later turn resolves them.", LabelStyle.secondary),
+        Label("Mirror follow-up summaries to your inbox and clear stale messages when a later turn resolves them.", LabelStyle.secondary)
+            .wrap(true).width(Length.percent(100)),
         SwitchControl(st.emailMirror, "Mirror follow-ups to external email"),
         SwitchControl(st.autoDeleteInvalidated, "Trash mirrored emails when invalidated"),
         VStack(
@@ -639,7 +650,8 @@ private Widget buildSettingsEmailTab(ref GuiState st) @trusted
 
     auto srvCard = settingAnchor(st.deepLink, "settings.server.port", Card([
         SectionHeader("Loopback HTML Report Server"),
-        Label("Serves the three-panel web app, JSON API, and standalone HTML reports locally.", LabelStyle.secondary),
+        Label("Serves the three-panel web app, JSON API, and standalone HTML reports locally.", LabelStyle.secondary)
+            .wrap(true).width(Length.percent(100)),
         HStack(
             Label("Listen Port", LabelStyle.headline).width(150),
             boundTextField(st.portDraft, "47821").width(140),
@@ -710,16 +722,20 @@ private Widget buildSettingsDnsTab(ref GuiState st) @trusted
             boundTextField(st.zoneDraft, "optional zone id").width(Length.percent(100))
         ).spacing(4).width(Length.percent(100)).alignItems(AlignItems.Stretch);
 
-        wizardKids ~= Label("Required DNS records (tokens are read only from CLOUDFLARE_API_TOKEN):", LabelStyle.caption);
+        wizardKids ~= Label("Required DNS records (tokens are read only from CLOUDFLARE_API_TOKEN):", LabelStyle.caption)
+            .wrap(true).width(Length.percent(100));
         foreach (ref r; plan.records)
         {
-            wizardKids ~= Label(r.type ~ "  " ~ r.name ~ "  ->  " ~ r.value, LabelStyle.secondary);
+            wizardKids ~= Label(r.type ~ "  " ~ r.name ~ "  ->  " ~ r.value, LabelStyle.secondary)
+                .wrap(true).width(Length.percent(100));
         }
         wizardKids ~= Separator(false);
-        wizardKids ~= Label("Explicit literal forwarding rules (never enables catch-all):", LabelStyle.caption);
+        wizardKids ~= Label("Explicit literal forwarding rules (never enables catch-all):", LabelStyle.caption)
+            .wrap(true).width(Length.percent(100));
         foreach (ref rr; plan.routingRules)
         {
-            wizardKids ~= Label(rr.fromAddress ~ "  ->  " ~ rr.forwardTo, LabelStyle.body);
+            wizardKids ~= Label(rr.fromAddress ~ "  ->  " ~ rr.forwardTo, LabelStyle.body)
+                .wrap(true).width(Length.percent(100));
         }
         wizardKids ~= ButtonWrap([
             StyledButton("Check Cloudflare live", ButtonVariant.bordered, () @safe {
@@ -791,7 +807,9 @@ private void jumpToSetting(ref GuiState st, string targetId) @safe
 {
     st.deepLink.jumpTo(targetId, () @safe {
         st.screen = Screen.settings;
-        if (targetId == "settings.dns.wizard")
+        if (targetId == "settings.appearance" || targetId == "settings.rendering")
+            st.settingsTab = SettingsTab.appearance;
+        else if (targetId == "settings.dns.wizard")
             st.settingsTab = SettingsTab.dns;
         else if (targetId == "settings.updates" || targetId == "settings.debug" || targetId == "settings.logs")
             st.settingsTab = SettingsTab.updates;
@@ -962,9 +980,15 @@ private Widget buildRoot(ref GuiState st, float viewW, void delegate() @safe onT
         .alignItems(AlignItems.Stretch);
 }
 
-/// Run headless Dew/DUI layout audit across Inbox + all 4 Settings tabs in light and dark modes.
+/// Run headless Dew/DUI layout audit across Inbox + all 5 Settings tabs in light/dark/narrow modes.
 int runSelfTest() @trusted
 {
+    version (Windows)
+    {
+        import gent_mail.win32_host : installGdiTextMeasure;
+        installGdiTextMeasure();
+    }
+
     GuiState st;
     st.cfg = loadConfig();
     st.dataDir = gentMailDataDir();
@@ -974,22 +998,24 @@ int runSelfTest() @trusted
     MailMessage demo;
     demo.conversationId = "conv-demo";
     demo.harness = "agy";
-    demo.fromAddr = "antigravity@example.org";
+    demo.fromAddr = "antigravity@very-long-subdomain.example.org";
     demo.toAddr = "me@example.com";
-    demo.subject = "Welcome to Gent Mail";
-    demo.summary = "Follow-ups stay concise here while detailed plans live in HTML reports.";
-    demo.bodyText = "# Welcome\n\nEverything is ready.\n\n- Inbox active\n- DNS wizard ready\n";
+    demo.subject = "Verify Gent Mail launch tint and long container wrapping across narrow panes";
+    demo.summary = "Follow-ups stay concise here while detailed plans live in standalone HTML reports with long URLs and multi-line descriptions.";
+    demo.bodyText = "# Welcome to Gent Mail\n\nEverything is ready and every paragraph should wrap cleanly inside its card without overflowing.\n\n- Inbox active with layout-aware wrapping enabled\n- DNS wizard ready with explicit literal forwarding rules\n";
     demo.needsFollowup = true;
     demo.reportId = "rpt-demo";
-    demo.reportUrl = "http://127.0.0.1:47821/reports/rpt-demo.html";
+    demo.reportUrl = "http://127.0.0.1:47821/reports/rpt-demo-very-long-report-identifier-for-wrapping-audit.html";
+    demo.reportPath = `C:\Users\demo\AppData\Local\DevCentr\GentMail\data\reports\rpt-demo.html`;
     st.store.insertMessage(demo);
     syncDraftsFromConfig(st);
     refreshInbox(st);
 
     DuiApp app;
-    app.theme.setMode(ThemeMode.dark);
     auto sp = &st;
     auto ap = &app;
+    // Mirror launchGui() order: initThemeSync BEFORE app.init() and confirm tint survives.
+    initThemeSync(st, ap);
     app.init((ref UiBuilder ui) @trusted {
         return buildRoot(*sp, ap.dew.width > 0 ? ap.dew.width : 1280f, () @safe {
             sp.isDark = !sp.isDark;
@@ -998,23 +1024,59 @@ int runSelfTest() @trusted
         });
     }, null);
 
-    struct ViewCase { string name; Screen scr; SettingsTab tab; bool dark; float w; float h; }
+    int totalIssues = 0;
+    if (!app.theme.current.chroma.enabled || app.theme.current.chroma.chroma != devCentrMagenta)
+    {
+        stderr.writefln("[SELF-TEST launch-tint] FAILED: enabled=%s rgb=(%d,%d,%d)",
+            app.theme.current.chroma.enabled,
+            app.theme.current.chroma.chroma.r,
+            app.theme.current.chroma.chroma.g,
+            app.theme.current.chroma.chroma.b);
+        totalIssues++;
+    }
+    else
+    {
+        writefln("self-test %-24s ok (rgb=%d,%d,%d)", "launch-tint",
+            app.theme.current.chroma.chroma.r,
+            app.theme.current.chroma.chroma.g,
+            app.theme.current.chroma.chroma.b);
+    }
+
+    struct ViewCase
+    {
+        string name;
+        Screen scr;
+        SettingsTab tab;
+        ReaderTab rtab;
+        bool dark;
+        float w;
+        float h;
+        bool emptySel = false;
+    }
     ViewCase[] cases = [
-        ViewCase("inbox-dark-1280", Screen.inbox, SettingsTab.appearance, true, 1280f, 820f),
-        ViewCase("inbox-light-960", Screen.inbox, SettingsTab.appearance, false, 960f, 640f),
-        ViewCase("settings-appear-dark", Screen.settings, SettingsTab.appearance, true, 1280f, 820f),
-        ViewCase("settings-email-dark", Screen.settings, SettingsTab.email, true, 1280f, 820f),
-        ViewCase("settings-dns-light", Screen.settings, SettingsTab.dns, false, 1280f, 820f),
-        ViewCase("settings-updates-dark", Screen.settings, SettingsTab.updates, true, 1280f, 820f),
-        ViewCase("settings-whatsnew-light", Screen.settings, SettingsTab.whatsNew, false, 1280f, 820f),
+        ViewCase("inbox-dark-1280", Screen.inbox, SettingsTab.appearance, ReaderTab.message, true, 1280f, 820f),
+        ViewCase("inbox-light-960", Screen.inbox, SettingsTab.appearance, ReaderTab.message, false, 960f, 640f),
+        ViewCase("inbox-report-960", Screen.inbox, SettingsTab.appearance, ReaderTab.report, true, 960f, 640f),
+        ViewCase("inbox-empty-960", Screen.inbox, SettingsTab.appearance, ReaderTab.message, true, 960f, 640f, true),
+        ViewCase("settings-appear-dark", Screen.settings, SettingsTab.appearance, ReaderTab.message, true, 1280f, 820f),
+        ViewCase("settings-appear-760", Screen.settings, SettingsTab.appearance, ReaderTab.message, true, 760f, 640f),
+        ViewCase("settings-email-dark", Screen.settings, SettingsTab.email, ReaderTab.message, true, 1280f, 820f),
+        ViewCase("settings-email-760", Screen.settings, SettingsTab.email, ReaderTab.message, true, 760f, 640f),
+        ViewCase("settings-dns-light", Screen.settings, SettingsTab.dns, ReaderTab.message, false, 1280f, 820f),
+        ViewCase("settings-dns-760", Screen.settings, SettingsTab.dns, ReaderTab.message, true, 760f, 640f),
+        ViewCase("settings-updates-dark", Screen.settings, SettingsTab.updates, ReaderTab.message, true, 1280f, 820f),
+        ViewCase("settings-updates-760", Screen.settings, SettingsTab.updates, ReaderTab.message, true, 760f, 640f),
+        ViewCase("settings-whatsnew-light", Screen.settings, SettingsTab.whatsNew, ReaderTab.message, false, 1280f, 820f),
+        ViewCase("settings-whatsnew-760", Screen.settings, SettingsTab.whatsNew, ReaderTab.message, true, 760f, 640f),
     ];
 
-    int totalIssues = 0;
     foreach (c; cases)
     {
         st.screen = c.scr;
         st.settingsTab = c.tab;
+        st.readerTab = c.rtab;
         st.isDark = c.dark;
+        st.selectedId = c.emptySel ? "" : (st.messages.length ? st.messages[0].id : "");
         app.theme.setMode(c.dark ? ThemeMode.dark : ThemeMode.light);
         app.dew.syncFromFramebuffer(cast(uint) c.w, cast(uint) c.h, ScaleFactor(1, 1));
         app.requestRebuild();
@@ -1087,15 +1149,17 @@ int dumpVisualShots(string outDir) @trusted
         }, backend);
         initThemeSync(st, ap);
 
-        void snap(string name, Screen scr, SettingsTab tab, bool dark, float w, float h, bool focusTheme = false)
+        void snap(string name, Screen scr, SettingsTab tab, bool dark, float w, float h, bool focusTheme = false, bool emptySel = false)
         {
             st.screen = scr;
             st.settingsTab = tab;
             st.isDark = dark;
+            st.selectedId = emptySel ? "" : (st.messages.length ? st.messages[0].id : "");
             app.theme.setMode(dark ? ThemeMode.dark : ThemeMode.light);
             if (st.themeSync !is null)
                 app.theme.setTokens(resolvePresetTokens(
-                    dark ? defaultDarkThemeId : defaultLightThemeId, dark, gentMailMagentaAccent(dark)), 0f);
+                    dark ? defaultDarkThemeId : defaultLightThemeId, dark, gentMailMagentaAccent(true)),
+                    dark ? ThemeMode.dark : ThemeMode.light, 0f);
             app.dew.syncFromFramebuffer(cast(uint) w, cast(uint) h, ScaleFactor(1, 1));
             backend.resize(cast(uint) w, cast(uint) h);
             app.requestRebuild();
@@ -1129,9 +1193,13 @@ int dumpVisualShots(string outDir) @trusted
         }
 
         snap("gentmail_inbox_dark.png", Screen.inbox, SettingsTab.appearance, true, 1280f, 820f);
+        snap("gentmail_inbox_empty_dark.png", Screen.inbox, SettingsTab.appearance, true, 1280f, 820f, false, true);
         snap("gentmail_settings_appear_dark.png", Screen.settings, SettingsTab.appearance, true, 1280f, 820f, true);
         snap("gentmail_settings_appear_light.png", Screen.settings, SettingsTab.appearance, false, 1280f, 820f);
-        snap("gentmail_settings_appear_narrow_dark.png", Screen.settings, SettingsTab.appearance, true, 760f, 640f);
+        snap("gentmail_settings_email_narrow_dark.png", Screen.settings, SettingsTab.email, true, 760f, 640f);
+        snap("gentmail_settings_dns_narrow_dark.png", Screen.settings, SettingsTab.dns, true, 760f, 640f);
+        snap("gentmail_settings_updates_narrow_dark.png", Screen.settings, SettingsTab.updates, true, 760f, 640f);
+        snap("gentmail_settings_whatsnew_narrow_dark.png", Screen.settings, SettingsTab.whatsNew, true, 760f, 640f);
         stdout.flush();
         return 0;
     }
@@ -1182,8 +1250,11 @@ int launchGui() @trusted
             DuiApp app;
             auto sp = &st;
             auto ap = &app;
+            auto host = new Win32HostWindow(ap);
+            st.onHostInvalidate = () @trusted { host.invalidate(); };
             initThemeSync(st, ap, (bool dark) @trusted {
                 sp.cfg.isDark = dark;
+                host.syncThemeChrome();
                 ap.requestRebuild();
             });
             app.init((ref UiBuilder ui) @trusted {
@@ -1200,9 +1271,14 @@ int launchGui() @trusted
                 fixIntrinsicSizes(ap.dew.ui.store, root.id);
                 return root;
             }, null);
-
-            auto host = new Win32HostWindow(ap);
-            st.onHostInvalidate = () @trusted { host.invalidate(); };
+            if (st.themeSync !is null)
+            {
+                bool initDark;
+                auto initToks = st.themeSync.resolveCurrentTokens(initDark);
+                st.isDark = initDark;
+                ap.theme.setTokens(initToks, initDark ? ThemeMode.dark : ThemeMode.light, 0f);
+                ap.dew.windowBackground = initToks.colors.windowBackground;
+            }
             host.onKeyPre = (KeyEvent ev) @trusted {
                 if (sp.screen == Screen.settings)
                 {

@@ -50,6 +50,7 @@ jobs:
             ./gent-mail.exe --self-test
             cp gent-mail.exe sqlite3.dll "out/${{ matrix.triplet }}/"
             cp assets/icons/gent-mail.ico "out/${{ matrix.triplet }}/"
+            cp GoogleSans.ttf GoogleSans-Italic.ttf OFL.txt "out/${{ matrix.triplet }}/" 2>/dev/null || true
           else
             dub build -c cli --compiler=ldc2 --build=release
             ./gent-mail --self-test

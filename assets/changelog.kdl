@@ -1,3 +1,23 @@
+release "0.4.0" {
+    summary "Fixes launch-time Magenta tint coloring, eliminates overflowing text inside containers across Inbox, Reader, and Settings, and adopts DUI 0.7.1 with Google Sans and native DWM frame sync."
+    full-notes-host "GitHub"
+    full-notes-url "https://github.com/dev-centr/gent-mail/releases/tag/v0.4.0"
+    item {
+        icon "palette"
+        title "Magenta tint & dark mode respected on launch"
+        body "ThemeSyncClient tokens and ThemeMode now survive DuiApp.init(), and the native Windows titlebar and border match immediately at startup."
+        setting-target "settings.appearance"
+        action-label "Open this setting"
+    }
+    item {
+        icon "sparkles"
+        title "Layout-aware wrapping & Google Sans"
+        body "Message cards, reader headers, HTML reports, alerts, and DNS/Email descriptions wrap cleanly inside narrow panes using Google Sans metrics."
+        setting-target "settings.appearance"
+        action-label "Open this setting"
+    }
+}
+
 release "0.2.0" {
     summary "Aligned to the DevCentr Design System with DUI 0.4.0 zero-jitter sidebar, pointer cursors, Magenta Luma+Chroma accent chrome, and frame-synced ecosystem theming."
     full-notes-host "GitHub"

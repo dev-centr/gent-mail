@@ -1,6 +1,13 @@
 = Changelog
 :toclevels: 2
 
+== 0.4.0 (2026-12-25)
+
+* Fixed Magenta chroma tinting being ignored on launch (only appearing after changing theme mode): `initThemeSync` now preserves both `ThemeMode` and chroma tokens across `DuiApp.init()` via `dui` `0.7.1` and `devcentr-ui` `0.3.0`.
+* Fixed container text overflow across Inbox cards, Reader header/body/HTML Report, empty states, and Settings Email/DNS tabs by replacing hardcoded character preview splitting with layout-aware `.wrap(true).width(Length.percent(100))` and `ButtonWrap`.
+* Bundled DUI's canonical open-source Google Sans font (`GoogleSans.ttf`, `GoogleSans-Italic.ttf`, `OFL.txt`) and wired Windows DWM titlebar/border frame sync (`syncNativeWindowFrame`) on launch and theme changes.
+* Expanded `--self-test` to use real GDI text metrics, verify launch tint preservation, and audit narrow/empty/long-content layouts across all tabs.
+
 == 0.2.0 (2026-12-23)
 
 * Adopted `dlang-supplemental/dui` `0.4.0` and `dev-centr/devcentr-ui` `0.1.0`:
