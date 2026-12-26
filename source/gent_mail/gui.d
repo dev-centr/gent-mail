@@ -23,6 +23,8 @@ import dui.navigation.deep_link : DeepLinkController, settingAnchor;
 import dui.render_settings : RenderingSettingsCard;
 import dui.settings_shell : handleSettingsHotkeys, SettingsCategorySpec, SettingsChromeActions, SettingsShell, SettingsShellState;
 import dui.updates_diagnostics;
+import dui.whats_new : toWhatsNewReleases, WhatsNewActions, WhatsNewCards;
+import dui.window.whats_new_window : showWhatsNewWindow;
 
 import gent_mail.config;
 import gent_mail.dns_wizard;
@@ -94,6 +96,8 @@ struct GuiState
     WhatsNewRelease[] releases;
 
     bool isDark = true;
+    bool pendingWhatsNew;
+    void* hostHwnd;
     RenderPolicy renderPolicy;
     SettingsShellState settingsShell;
     AppEssentials essentials;
@@ -819,48 +823,39 @@ private void jumpToSetting(ref GuiState st, string targetId) @safe
     st.tick = st.tick.value + 1;
 }
 
+private void presentGentMailWhatsNewWindow(ref GuiState st) @trusted
+{
+    st.pendingWhatsNew = false;
+    if (!st.releases.length)
+        st.releases = loadWhatsNewReleases();
+    auto sp = &st;
+    WhatsNewActions acts;
+    acts.onOpenUrl = (string url) @safe {
+        try { browse(url); } catch (Exception) {}
+    };
+    acts.onOpenSetting = (string target) @safe { jumpToSetting(*sp, target); };
+    showWhatsNewWindow(st.hostHwnd, appName, gentMailVersion, toWhatsNewReleases(st.releases), acts, st.isDark);
+}
+
 private Widget buildSettingsWhatsNewTab(ref GuiState st) @trusted
 {
     if (!st.releases.length)
         st.releases = loadWhatsNewReleases();
-    auto rel = st.releases.length ? st.releases[0] : WhatsNewRelease(gentMailVersion, "Initial release.", "GitHub", "https://github.com/dev-centr/gent-mail/releases");
-
-    Widget[] kids;
-    kids ~= Card([
-        Label(appName ~ " " ~ rel.versionText, LabelStyle.caption),
-        Label("What's new in " ~ rel.versionText, LabelStyle.title2),
-        Label(rel.summary, LabelStyle.body).wrap(true).width(Length.percent(100)),
-        SwitchControl(st.showWhatsNewOnUpdate, "Show What's new after updates")
-    ]);
-
-    foreach (ref it; rel.items)
-    {
-        auto target = it.settingTarget;
-        auto sp = &st;
-        Widget[] itemKids;
-        itemKids ~= HStack(
-            Badge(it.icon, BadgeVariant.accent),
-            Label(it.title, LabelStyle.headline).wrap(true).flexGrow(1)
-        ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Center);
-        itemKids ~= Label(it.body, LabelStyle.secondary).wrap(true).width(Length.percent(100));
-        if (target.length)
-        {
-            itemKids ~= ButtonWrap([
-                StyledButton(it.actionLabel.length ? it.actionLabel : "Open this setting", ButtonVariant.bordered,
-                    makeJumpSettingClick(sp, target))
-            ], null, 0f, 8f);
-        }
-        kids ~= Card(itemKids);
-    }
-
-    if (rel.fullNotesUrl.length)
-    {
-        kids ~= ButtonWrap([
-            StyledButton("Read the full release notes on " ~ (rel.fullNotesHost.length ? rel.fullNotesHost : "GitHub"),
-                ButtonVariant.plain, makeOpenExternalClick(rel.fullNotesUrl))
-        ], null, 0f, 8f);
-    }
-
+    auto sp = &st;
+    WhatsNewActions acts;
+    acts.onOpenUrl = (string url) @safe {
+        try { browse(url); } catch (Exception) {}
+    };
+    acts.onOpenSetting = (string target) @safe { jumpToSetting(*sp, target); };
+    Widget[] kids = [
+        Card([
+            SwitchControl(st.showWhatsNewOnUpdate, "Show What's new after updates")
+        ]),
+        StyledButton("Open What's new window", ButtonVariant.bordered, () @trusted {
+            presentGentMailWhatsNewWindow(*sp);
+        }),
+        WhatsNewCards(appName, toWhatsNewReleases(st.releases), acts),
+    ];
     return VStack(kids).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
 }
 
@@ -1236,8 +1231,7 @@ int launchGui() @trusted
             }
             else if (st.cfg.showWhatsNewAfterUpdate && st.cfg.lastSeenChangelogVersion != gentMailVersion)
             {
-                st.screen = Screen.settings;
-                st.settingsTab = SettingsTab.whatsNew;
+                st.pendingWhatsNew = true;
                 st.cfg.lastSeenChangelogVersion = gentMailVersion;
                 saveConfig(st.cfg);
             }
@@ -1306,6 +1300,9 @@ int launchGui() @trusted
             if (!host.create(appName, 1280, 820))
                 return 1;
             host.show();
+            st.hostHwnd = cast(void*) host.hwnd;
+            if (st.pendingWhatsNew)
+                presentGentMailWhatsNewWindow(st);
             import core.runtime : Runtime;
             signalAppReadyFromArgs(Runtime.args);
             return host.run();

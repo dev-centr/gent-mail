@@ -1,6 +1,11 @@
 = Changelog
 :toclevels: 2
 
+== 2026-12-26
+
+* After an update, Gent Mail opens What's new in the shared edgeless close-only window instead of Settings → What's new. Settings still keeps What's new for later visits.
+* Depends on `dui` `~>0.7.3`.
+
 == 0.4.0 (2026-12-25)
 
 * Fixed Magenta chroma tinting being ignored on launch (only appearing after changing theme mode): `initThemeSync` now preserves both `ThemeMode` and chroma tokens across `DuiApp.init()` via `dui` `0.7.1` and `devcentr-ui` `0.3.0`.
