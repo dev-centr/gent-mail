@@ -289,11 +289,11 @@ unittest
     assert(loaded.domain == "example.org");
     assert(loaded.destinationEmail == "user@example.com");
     assert(loaded.listenPort == 48123);
-    assert(loaded.harnesses.length == 8);
+    assert(loaded.harnesses.length == 9);
     assert(addressForHarness(loaded, "agy") == "antigravity@example.org");
 
     auto rels = loadWhatsNewReleases();
     assert(rels.length >= 2);
-    assert(rels[0].versionText == "0.4.0");
+    assert(rels[0].versionText == "0.5.0");
     assert(rels[0].items.length >= 2);
 }

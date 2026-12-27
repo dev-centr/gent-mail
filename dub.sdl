@@ -3,7 +3,7 @@ description "Local agent follow-up inbox, shadcn/ui HTML report server, and per-
 authors "DevCentr contributors"
 copyright "Copyright (c) 2026 DevCentr"
 license "MIT"
-version "0.4.0"
+version "0.5.0"
 
 dependency "dui" version="~>0.7.3"
 dependency "devcentr-ui" repository="git+https://github.com/dev-centr/devcentr-ui.git" version="72ce77a8183deeed48491d9d3923020ece4069c7"

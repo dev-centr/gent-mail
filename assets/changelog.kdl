@@ -1,3 +1,33 @@
+release "0.5.0" {
+    summary "Adds source-conversation persona buckets, simulated mail-piece topic cards, drag-and-drop merge and reference composition, 3-layer email structure (Activity Log before Ending Boilerplate), Antigravity file/diff chips, context-locked live report viewer, and Typst PDF export."
+    full-notes-host "GitHub"
+    full-notes-url "https://github.com/dev-centr/gent-mail/releases/tag/v0.5.0"
+    item {
+        icon "layers"
+        title "Source-conversation personas & topic cards"
+        body "Related single-topic email threads stay grouped under customizable character personas, with title-first mail-piece cards and drag-and-drop merge or multi-topic reference composing."
+    }
+    item {
+        icon "sparkles"
+        title "3-layer emails & Antigravity file/diff chips"
+        body "Activity Log collapses at the end of the email right before Ending Boilerplate, paired with Markdown M↓, JSON {}, and +N/-M diff chips."
+    }
+    item {
+        icon "globe"
+        title "Context-locked live report & Typst PDF export"
+        body "Open Locked Report (/viewer/live) to follow your currently selected message in a browser pane, or export cleanly to PDF via Typst."
+        setting-target "settings.server.port"
+        action-label "Open this setting"
+    }
+    item {
+        icon "palette"
+        title "Window backdrop glass material selector"
+        body "Swap between Solid, Mica, Mica Alt, Acrylic, and Glass directly in Settings -> Appearance."
+        setting-target "settings.appearance"
+        action-label "Open this setting"
+    }
+}
+
 release "0.4.0" {
     summary "Fixes launch-time Magenta tint coloring, eliminates overflowing text inside containers across Inbox, Reader, and Settings, and adopts DUI 0.7.1 with Google Sans and native DWM frame sync."
     full-notes-host "GitHub"

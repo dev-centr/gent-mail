@@ -509,6 +509,8 @@ final class GdiBackend : RenderBackend
                 break;
             case DrawOp.ImageBlit:
                 break;
+            case DrawOp.GlassRegion:
+                break;
             }
         }
         while (clipDepth > 1)

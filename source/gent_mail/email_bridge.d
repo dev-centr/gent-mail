@@ -269,6 +269,15 @@ string buildReplyEnvelope(const ref GentMailConfig cfg, const ref MailMessage pa
         env ~= "X-Gent-Mail-Conversation: " ~ parentMsg.conversationId ~ "\n";
         env ~= "X-Gent-Mail-Chat-Id: " ~ parentMsg.conversationId ~ "\n";
     }
+    if (parentMsg.sourceConversationId.length)
+        env ~= "X-Gent-Mail-Source-Conversation: " ~ parentMsg.sourceConversationId ~ "\n";
+    if (parentMsg.topicId.length)
+        env ~= "X-Gent-Mail-Topic: " ~ parentMsg.topicId ~ "\n";
+    if (parentMsg.referencedTopicIds.length)
+    {
+        import std.array : join;
+        env ~= "X-Gent-Mail-Referenced-Topics: " ~ parentMsg.referencedTopicIds.join(",") ~ "\n";
+    }
     if (parentMsg.harness.length)
         env ~= "X-Gent-Mail-Harness: " ~ parentMsg.harness ~ "\n";
     if (parentMsg.deeplink.length)

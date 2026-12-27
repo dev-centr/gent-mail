@@ -52,10 +52,30 @@ command "gent-mail" {
             option "--deeplink=<url>" "Deeplink back to the exact chat/message."
             option "--report-md=<path>" "Compile this Markdown file into an attached HTML report."
             option "--report-html=<path>" "Attach this HTML report file."
+            option "--topic=<id>" "Assign the message to an existing topic id."
+            option "--topic-title=<title>" "Title for a new mail-piece topic card."
+            option "--card-image=<path>" "Optional artwork image for the mail-piece card."
+            option "--layers-json=<path>" "Populate 3-layer Activity Log, Body, Ending Boilerplate, and file chips from JSON."
+            option "--greeting=<text>" "Email greeting line."
+            option "--signature=<text>" "Email closing signature line."
+            option "--ref-topic=<id>" "Attach a referenced topic id."
+            option "--typst-pdf" "Compile a companion Typst PDF report when typst is on PATH."
             option "--needs-followup" "Mark the message as requiring next-day human follow-up."
             option "--no-email" "Store locally without mirroring to external email."
             option "--dry-run" "Preview email delivery without sending."
             option "--json" "Emit stored message metadata as JSON."
+        }
+        topic "topics" {
+            depends-on "send"
+            summary "List, merge, rename topic threads, or customize/randomize source-conversation personas."
+            option "list" "List topic threads with optional --conversation, --status, --harness, or --search."
+            option "merge" "Merge --from <topicId> into --into <topicId>."
+            option "rename" "Rename --id <topicId> to --title <text>."
+            option "persona" "Customize or --randomize the character persona for --conversation <id>."
+        }
+        topic "compose" {
+            depends-on "topics"
+            summary "Create a new topic email referencing existing topics (--conversation, --subject, --body, --ref-topic)."
         }
         topic "list" {
             depends-on "send"

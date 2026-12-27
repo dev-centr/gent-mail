@@ -257,11 +257,11 @@ unittest
     auto plan = buildDnsPlan("example.org", "me@example.com", "cloudflare", defaultHarnesses("example.org"));
     assert(!plan.catchAllEnabled);
     assert(plan.records.length >= 4);
-    assert(plan.routingRules.length == 8);
+    assert(plan.routingRules.length == 9);
     assert(plan.routingRules[0].fromAddress == "gent-mail@example.org");
     assert(plan.routingRules[1].fromAddress == "antigravity@example.org");
     assert(plan.routingRules[1].forwardTo == "me@example.com");
 
     auto dry = applyCloudflareRouting("example.org", "me@example.com", "", defaultHarnesses("example.org"), true);
-    assert(dry.ok && dry.dryRun && dry.createdAddresses.length == 8);
+    assert(dry.ok && dry.dryRun && dry.createdAddresses.length == 9);
 }

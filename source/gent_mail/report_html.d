@@ -7,7 +7,7 @@ import std.format : format;
 import std.path : buildPath;
 import std.string : indexOf, lineSplitter, strip;
 
-import gent_mail.model : harnessDisplayName, ReportSection;
+import gent_mail.model : ActivityLogItem, BoilerplateItem, FileChip, harnessDisplayName, ReportSection;
 import gent_mail.store : isoNowUtc, newMessageId;
 
 struct ReportMeta
@@ -373,6 +373,90 @@ ReportSection[] parseReportPreview(string md) @safe
     return sections;
 }
 
+/// Render Antigravity-style file/diff chips (`M↓`, `{}`, `<>`, `+N`, `-M`).
+string renderFileChipsHtml(const FileChip[] chips) @safe
+{
+    if (!chips.length)
+        return "";
+    auto buf = appender!string;
+    buf.put(`<div class="chip-row">`);
+    foreach (ref c; chips)
+    {
+        string icon = "&#9633;";
+        string cls = "other";
+        switch (c.kind)
+        {
+        case "md": icon = "M&#8595;"; cls = "md"; break;
+        case "json": icon = "{}"; cls = "json"; break;
+        case "code": icon = "&lt;&gt;"; cls = "code"; break;
+        case "config": icon = "&#9881;"; cls = "config"; break;
+        case "doc": icon = "&#128196;"; cls = "doc"; break;
+        default: break;
+        }
+        auto lbl = escapeHtml(c.label.length ? c.label : c.path);
+        buf.put(`<span class="file-chip chip-` ~ cls ~ `" title="` ~ escapeHtml(c.path) ~ `">`);
+        buf.put(`<span class="chip-icon">` ~ icon ~ `</span>`);
+        buf.put(`<span class="chip-label">` ~ lbl ~ `</span>`);
+        if (c.added > 0)
+            buf.put(`<span class="diff-add">+` ~ escapeHtml(format("%d", c.added)) ~ `</span>`);
+        if (c.removed > 0)
+            buf.put(`<span class="diff-del">-` ~ escapeHtml(format("%d", c.removed)) ~ `</span>`);
+        buf.put(`</span>`);
+    }
+    buf.put(`</div>`);
+    return buf.data;
+}
+
+/// Render collapsible `<details>` Activity Log (Layer 1) before Ending Boilerplate (Layer 3).
+string renderLayersDetailsHtml(const ActivityLogItem[] activityLog, const BoilerplateItem[] endingBoilerplate) @safe
+{
+    auto buf = appender!string;
+    if (activityLog.length)
+    {
+        long totalMs = 0;
+        foreach (ref a; activityLog) totalMs += a.durationMs;
+        buf.put(`<details class="layer-box"><summary><strong>Activity Log</strong> <span class="layer-meta">`
+            ~ format("%d step(s)", activityLog.length)
+            ~ (totalMs > 0 ? format(" &middot; Worked for %.1fs", totalMs / 1000.0) : "")
+            ~ `</span></summary><ul class="layer-list">`);
+        foreach (ref a; activityLog)
+        {
+            buf.put(`<li><span class="layer-tag">` ~ escapeHtml(a.kind) ~ `</span> ` ~ escapeHtml(a.label));
+            if (a.durationMs > 0)
+                buf.put(format(` <span class="layer-meta">[%.1fs]</span>`, a.durationMs / 1000.0));
+            if (a.detail.length)
+                buf.put(`<div class="layer-detail">` ~ escapeHtml(a.detail) ~ `</div>`);
+            if (a.fileChips.length)
+                buf.put(renderFileChipsHtml(a.fileChips));
+            if (a.children.length)
+            {
+                buf.put(`<ul class="layer-sub">`);
+                foreach (ref ch; a.children)
+                    buf.put(`<li>` ~ escapeHtml(ch.label) ~ `</li>`);
+                buf.put(`</ul>`);
+            }
+            buf.put(`</li>`);
+        }
+        buf.put(`</ul></details>`);
+    }
+    if (endingBoilerplate.length)
+    {
+        buf.put(`<details class="layer-box"><summary><strong>Ending Boilerplate</strong> <span class="layer-meta">`
+            ~ format("%d check(s)", endingBoilerplate.length)
+            ~ `</span></summary><ul class="layer-list">`);
+        foreach (ref b; endingBoilerplate)
+        {
+            auto mark = b.status == "warn" ? "&#9888;" : (b.status == "info" ? "&#8505;" : "&#10003;");
+            buf.put(`<li><span class="chk-` ~ escapeHtml(b.status) ~ `">` ~ mark ~ `</span> ` ~ escapeHtml(b.label));
+            if (b.detail.length)
+                buf.put(`<div class="layer-detail">` ~ escapeHtml(b.detail) ~ `</div>`);
+            buf.put(`</li>`);
+        }
+        buf.put(`</ul></details>`);
+    }
+    return buf.data;
+}
+
 /// Wrap semantic HTML fragment in a self-contained shadcn/ui + solid-ui styled HTML5 report.
 string buildShadcnReportHtml(const ref ReportMeta meta, string contentHtml) @safe
 {
@@ -465,6 +549,20 @@ th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--bo
 th { background: var(--card); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); }
 tr:last-child td { border-bottom: none; }
 a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.file-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 7px; font-size: 12px; border: 1px solid var(--border); background: var(--card); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.chip-icon { font-weight: 700; color: var(--primary); }
+.diff-add { color: #16a34a; font-weight: 600; }
+.diff-del { color: #dc2626; font-weight: 600; }
+details.layer-box { margin: 14px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); padding: 10px 14px; }
+details.layer-box summary { cursor: pointer; font-size: 13px; display: flex; align-items: center; justify-content: space-between; }
+.layer-meta { font-size: 11px; color: var(--muted-foreground); font-weight: 400; }
+.layer-list { margin: 10px 0 0; padding-left: 18px; font-size: 13px; }
+.layer-sub { margin: 4px 0; padding-left: 18px; color: var(--muted-foreground); }
+.layer-tag { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 5px; border-radius: 4px; background: var(--muted); color: var(--muted-foreground); margin-right: 4px; }
+.layer-detail { font-size: 12px; color: var(--muted-foreground); margin-top: 2px; }
+.chk-pass { color: #16a34a; font-weight: 700; }
+.chk-warn { color: #d97706; font-weight: 700; }
 </style>
 </head>
 <body>

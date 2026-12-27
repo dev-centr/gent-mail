@@ -232,7 +232,20 @@ int main(string[] args)
                 m.subject = flagValue(rest, "--subject", "Follow-up");
                 m.summary = flagValue(rest, "--summary");
                 m.bodyText = flagValue(rest, "--body", m.summary);
+                m.bodyMarkdown = m.bodyText;
+                m.greeting = flagValue(rest, "--greeting");
+                m.signature = flagValue(rest, "--signature");
                 m.conversationId = flagValue(rest, "--conversation");
+                m.sourceConversationId = flagValue(rest, "--source-conversation", m.conversationId);
+                m.topicId = flagValue(rest, "--topic");
+                auto topicTitle = flagValue(rest, "--topic-title");
+                auto cardImage = flagValue(rest, "--card-image");
+                auto refTopic = flagValue(rest, "--ref-topic");
+                if (refTopic.length)
+                    m.referencedTopicIds ~= refTopic;
+                auto layersPath = flagValue(rest, "--layers-json");
+                if (layersPath.length && exists(layersPath))
+                    applyLayersJson(m, readText(layersPath));
                 m.deeplink = flagValue(rest, "--deeplink");
                 m.fromAddr = addressForHarness(cfg, m.harness);
                 m.toAddr = cfg.destinationEmail;
@@ -273,7 +286,19 @@ int main(string[] args)
                     store.insertReport(rpt.id, m.subject, m.harness, m.conversationId, m.deeplink, rpt.diskPath, rpt.httpUrl);
                 }
 
-                m = store.insertMessage(m);
+                m = store.insertMessage(m, topicTitle, cardImage);
+                if (hasFlag(rest, "--typst-pdf"))
+                {
+                    import gent_mail.typst_export : exportMessageToTypstPdf;
+                    TopicThread tt; store.getTopic(m.topicId, tt);
+                    SourceConversation sc; store.getSourceConversation(m.sourceConversationId, sc);
+                    auto tr = exportMessageToTypstPdf(dataDir, m, tt, sc);
+                    if (tr.ok)
+                    {
+                        store.updateTypstPdfPath(m.id, tr.pdfPath);
+                        m.typstPdfPath = tr.pdfPath;
+                    }
+                }
                 BridgeResult br;
                 if (!hasFlag(rest, "--no-email"))
                 {
@@ -439,6 +464,103 @@ int main(string[] args)
                 }
                 else
                     writefln("Invalidated %d message(s); email cleanup attempted on %d.", affected.length, cleaned);
+                return 0;
+            }
+
+        case "topics":
+            {
+                string dataDir;
+                auto store = openStore(cfg, dataDir);
+                scope (exit) store.close();
+                auto sub = rest.length && !rest[0].startsWith("-") ? rest[0].toLower : "list";
+                auto subRest = rest.length && !rest[0].startsWith("-") ? rest[1 .. $] : rest;
+                if (sub == "list")
+                {
+                    auto list = store.listTopics(flagValue(subRest, "--conversation"),
+                        flagValue(subRest, "--status"), normalizeHarnessId(flagValue(subRest, "--harness")),
+                        flagValue(subRest, "--search"));
+                    if (hasFlag(subRest, "--json"))
+                    {
+                        JSONValue[] arr;
+                        foreach (ref t; list) arr ~= topicToJson(t);
+                        JSONValue j = JSONValue.emptyObject;
+                        j["topics"] = JSONValue(arr);
+                        writeln(j.toPrettyString());
+                    }
+                    else
+                        foreach (ref t; list)
+                            writefln("[%s] (%d msg) %s", t.id, t.messageCount, t.title);
+                    return 0;
+                }
+                if (sub == "merge")
+                {
+                    auto fromId = flagValue(subRest, "--from");
+                    auto intoId = flagValue(subRest, "--into");
+                    if (!store.mergeTopics(fromId, intoId))
+                    {
+                        stderr.writeln("Could not merge topics. Pass --from <id> --into <id>.");
+                        return 1;
+                    }
+                    writefln("Merged %s -> %s", fromId, intoId);
+                    return 0;
+                }
+                if (sub == "rename")
+                {
+                    auto tid = flagValue(subRest, "--id");
+                    auto title = flagValue(subRest, "--title");
+                    if (!tid.length || !title.length) { stderr.writeln("Pass --id and --title."); return 2; }
+                    store.renameTopic(tid, title);
+                    writefln("Renamed %s -> %s", tid, title);
+                    return 0;
+                }
+                if (sub == "persona")
+                {
+                    auto cid = flagValue(subRest, "--conversation");
+                    if (!cid.length) { stderr.writeln("Pass --conversation <id>."); return 2; }
+                    if (hasFlag(subRest, "--randomize"))
+                    {
+                        auto sc = store.randomizePersona(cid);
+                        writefln("%s -> %s (%s)", cid, sc.personaName, sc.personaArchetype);
+                        return 0;
+                    }
+                    SourceConversation sc;
+                    if (!store.getSourceConversation(cid, sc)) sc = store.ensureSourceConversation(cid, "agy");
+                    store.updatePersona(cid,
+                        flagValue(subRest, "--name", sc.personaName),
+                        flagValue(subRest, "--archetype", sc.personaArchetype),
+                        flagValue(subRest, "--icon", sc.personaIcon),
+                        flagValue(subRest, "--accent", sc.personaAccent),
+                        flagValue(subRest, "--tagline", sc.personaTagline),
+                        flagValue(subRest, "--tone", sc.personaTonePrompt));
+                    writefln("Updated persona for %s", cid);
+                    return 0;
+                }
+                stderr.writeln("Unknown topics subcommand. Use list, merge, rename, or persona.");
+                return 2;
+            }
+
+        case "compose":
+            {
+                string dataDir;
+                auto store = openStore(cfg, dataDir);
+                scope (exit) store.close();
+                MailMessage m;
+                m.senderRole = "user";
+                m.harness = normalizeHarnessId(flagValue(rest, "--harness", "agy"));
+                m.sourceConversationId = flagValue(rest, "--conversation", "conv-general");
+                m.conversationId = m.sourceConversationId;
+                m.subject = flagValue(rest, "--subject", "New topic");
+                m.bodyText = flagValue(rest, "--body");
+                m.bodyMarkdown = m.bodyText;
+                m.summary = m.bodyText.length > 140 ? m.bodyText[0 .. 140] : m.bodyText;
+                m.fromAddr = cfg.destinationEmail.length ? cfg.destinationEmail : ("user@" ~ cfg.domain);
+                m.toAddr = addressForHarness(cfg, m.harness);
+                auto rt = flagValue(rest, "--ref-topic");
+                if (rt.length) m.referencedTopicIds ~= rt;
+                m.status = MessageStatus.open;
+                m = store.insertMessage(m, m.subject);
+                if (hasFlag(rest, "--json")) writeln(messageToJson(m).toPrettyString());
+                else writefln("Composed topic %s (%s)", m.topicId, m.subject);
                 return 0;
             }
 
