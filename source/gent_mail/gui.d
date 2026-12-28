@@ -26,21 +26,25 @@ import dui;
 import dui.backdrop_settings : BackdropSettingsCard;
 import dui.gesture : GestureEvent, GestureKind, onGesture;
 import dui.icons_lucide;
+import dui.layout.chrome : WindowCaptionButtons;
 import dui.layout.disclosure : Expander;
-import dui.layout.split : clampPaneWidths, ThreePane;
-import dui.layout.stack : ButtonWrap, Card, SectionHeader, Separator;
+import dui.layout.split : clampPaneWidths, SplitPane, ThreePane;
+import dui.layout.stack : ButtonWrap, Card, EdgeAccentCard, SectionHeader, Separator;
 import dui.navigation.deep_link : DeepLinkController, settingAnchor;
+import dui.navigation.sidebar : buildSidebarHoverFlyout, CollapsibleSidebar, SidebarActionItem, SidebarEntry, SidebarGroup;
 import dui.render_settings : RenderingSettingsCard;
 import dui.settings_shell : handleSettingsHotkeys, SettingsCategorySpec, SettingsChromeActions, SettingsShell, SettingsShellState;
 import dui.updates_diagnostics;
 import dui.whats_new : toWhatsNewReleases, WhatsNewActions, WhatsNewCards;
 import dui.window.backdrop : BackdropMaterial, BackdropSettings;
+import dui.window.detachable : closeDetachedSettingsWindow, invalidateDetachedSettingsWindow, showDetachedSettingsWindow;
 import dui.window.frame_chrome : applyWindowBackdrop;
 import dui.window.whats_new_window : showWhatsNewWindow;
 
 import gent_mail.config;
 import gent_mail.dns_wizard;
 import gent_mail.email_bridge;
+import gent_mail.harnesses;
 import gent_mail.model;
 import gent_mail.report_html;
 import gent_mail.server : tryStartBackgroundServer;
@@ -120,11 +124,32 @@ struct GuiState
     State!bool emailMirror = State!bool(true);
     State!bool autoDeleteInvalidated = State!bool(true);
     State!bool showWhatsNewOnUpdate = State!bool(true);
-    State!float leftWidth = State!float(232f);
+    State!float leftWidth = State!float(248f);
     State!float rightWidth = State!float(480f);
+    State!float centerSplitWidth = State!float(360f);
+    State!bool leftCollapsed = State!bool(false);
+    State!bool messageSearchOpen = State!bool(false);
+    State!string messageSearchText = State!string("");
+    State!string customHarnessId = State!string("");
+    State!string customHarnessName = State!string("");
+    State!string customHarnessLocalPart = State!string("");
+    State!string customHarnessIcon = State!string("terminal");
+    State!string customHarnessAccent = State!string("#E0249A");
     State!bool updAutoCheck = State!bool(true);
     State!bool updVerboseLogs = State!bool(false);
     State!int tick = State!int(0);
+
+    bool messagePoppedOut;
+    bool settingsDetached;
+    bool accentEdgeTouching;
+    bool topGlowEnabled = true;
+    bool showWindowCaptionButtons = true;
+    bool windowMaximized;
+    void delegate() @trusted onWinMinimize;
+    void delegate() @trusted onWinMaximize;
+    void delegate() @trusted onWinClose;
+    void delegate(string focusKey) @safe onFocusByKey;
+    DuiApp* appPtr;
 
     string statusFilter = "";
     string harnessFilter;
@@ -150,6 +175,7 @@ struct GuiState
     MailMessage[] messages;
     MailboxCounts counts;
     HarnessAddress[] harnesses;
+    HarnessProfile[] harnessProfiles;
     WhatsNewRelease[] releases;
 
     bool isDark = true;
@@ -185,6 +211,8 @@ private const(IconGlyph)* lucideForKey(string key) @safe
     case "search": return lucideSearch();
     case "code": return lucideCode();
     case "terminal": return lucideTerminal();
+    case "cpu": return lucideCpu();
+    case "folder": return lucideFolder();
     default: return lucideSparkles();
     }
 }
@@ -288,8 +316,9 @@ private void syncDraftsFromConfig(ref GuiState st) @safe
     st.emailMirror = st.cfg.emailMirror;
     st.autoDeleteInvalidated = st.cfg.autoDeleteEmailOnInvalidate;
     st.showWhatsNewOnUpdate = st.cfg.showWhatsNewAfterUpdate;
-    st.leftWidth = clamp(st.cfg.leftPaneWidth, 180f, 320f);
-    st.rightWidth = clamp(max(st.cfg.centerPaneWidth, 480f), 340f, 660f);
+    st.leftWidth = clamp(max(st.cfg.leftPaneWidth, 248f), 210f, 340f);
+    st.rightWidth = clamp(max(st.cfg.centerPaneWidth, 480f), 360f, 700f);
+    st.centerSplitWidth = clamp(st.cfg.centerPaneWidth, 300f, 520f);
     st.isDark = st.cfg.isDark;
 }
 
@@ -297,6 +326,13 @@ private void refreshInbox(ref GuiState st) @trusted
 {
     if (st.store is null)
         return;
+    st.harnessProfiles = loadAllHarnessProfiles();
+    HarnessAddress[] profileAddrs;
+    profileAddrs.reserve(st.harnessProfiles.length);
+    foreach (ref hp; st.harnessProfiles)
+        profileAddrs ~= hp.toAddress(st.cfg.domain);
+    if (profileAddrs.length)
+        st.store.seedHarnesses(profileAddrs);
     st.counts = st.store.counts();
     st.harnesses = st.store.listHarnesses();
     st.conversations = st.store.listSourceConversations();
@@ -369,7 +405,9 @@ private ClickHandler makeHarnessNavClick(GuiState* sp, string hid) @trusted
     return () @trusted {
         sp.screen = Screen.inbox;
         sp.harnessFilter = sp.harnessFilter == hid ? "" : hid;
+        sp.statusFilter = "";
         sp.convFilter = "";
+        sp.readerMode = ReaderMode.thread;
         refreshInbox(*sp);
         sp.tick = sp.tick.value + 1;
     };
@@ -380,6 +418,8 @@ private ClickHandler makeConvNavClick(GuiState* sp, string cid) @trusted
     return () @trusted {
         sp.screen = Screen.inbox;
         sp.convFilter = sp.convFilter == cid ? "" : cid;
+        sp.statusFilter = "";
+        sp.harnessFilter = "";
         sp.readerMode = ReaderMode.thread;
         refreshInbox(*sp);
         sp.tick = sp.tick.value + 1;
@@ -612,92 +652,199 @@ private string truncatePreview(string text, size_t maxChars = 120) @safe
 
 private Widget buildTopBar(ref GuiState st) @trusted
 {
-    Widget searchBox = st.screen == Screen.settings
-        ? Container().width(180).height(30)
-        : SearchField(st.searchText, "Search topics...").width(180);
-    return HStack(
-        Label(appName, LabelStyle.title3).margin(0),
-        Spacer(),
-        searchBox,
-        StyledButton("+ New Email", ButtonVariant.accent, () @safe {
-            st.screen = Screen.inbox;
-            st.readerMode = ReaderMode.compose;
-            st.tick = st.tick.value + 1;
-        }).margin(0),
-        StyledButton("Inbox", st.screen == Screen.inbox ? ButtonVariant.secondary : ButtonVariant.plain, () @safe {
-            st.screen = Screen.inbox;
-            st.tick = st.tick.value + 1;
-        }).margin(0)
-    ).spacing(8).paddingXY(12, 8).height(44f).width(Length.percent(100)).alignItems(AlignItems.Center);
+    auto sp = &st;
+    Widget emblem = VectorIcon(lucideLayers(), st.screen == Screen.settings ? 18 : 20);
+    if (st.screen == Screen.settings)
+    {
+        Widget[] sRow = [
+            Container().width(12).height(1),
+            emblem,
+            Label(appName, LabelStyle.headline).margin(0),
+            Spacer().windowDragRegion(true),
+        ];
+        if (st.showWindowCaptionButtons)
+        {
+            sRow ~= WindowCaptionButtons(st.windowMaximized,
+                st.onWinMinimize, st.onWinMaximize, st.onWinClose, 46f, 32f);
+        }
+        return hintSurface(
+            HStack(sRow)
+                .spacing(6)
+                .paddingXY(0, 0)
+                .height(34f)
+                .width(Length.percent(100))
+                .alignItems(AlignItems.Center)
+                .windowDragRegion(true),
+            SurfaceRole.titleBar, false);
+    }
+
+    Widget newBtn = StyledButton("+ New Email", ButtonVariant.accent, () @safe {
+        sp.screen = Screen.inbox;
+        sp.readerMode = ReaderMode.compose;
+        sp.tick = sp.tick.value + 1;
+    }).height(30).margin(0);
+
+    Widget centerSlot = SearchField(st.searchText, "Search topics...", () @safe {
+        refreshInbox(*sp);
+        sp.tick = sp.tick.value + 1;
+    }, 14f, "Ctrl+F", "gent:global-search").width(340).height(30);
+
+    Widget[] row = [
+        Container().width(12).height(1),
+        emblem,
+        newBtn,
+        Spacer().windowDragRegion(true),
+        centerSlot,
+        Spacer().windowDragRegion(true),
+    ];
+    if (st.showWindowCaptionButtons)
+    {
+        row ~= WindowCaptionButtons(st.windowMaximized,
+            st.onWinMinimize, st.onWinMaximize, st.onWinClose, 46f, 32f);
+    }
+
+    return hintSurface(
+        HStack(row)
+            .spacing(8)
+            .paddingXY(0, 0)
+            .height(46f)
+            .width(Length.percent(100))
+            .alignItems(AlignItems.Center)
+            .windowDragRegion(true),
+        SurfaceRole.titleBar, false);
+}
+
+private SidebarEntry[] buildSidebarEntries(ref GuiState st) @trusted
+{
+    auto sp = &st;
+    SidebarEntry[] entries;
+    entries ~= SidebarEntry.item(SidebarActionItem(
+        "followups", lucideSparkles(), "Follow-ups",
+        st.counts.needsFollowup > 0 ? st.counts.needsFollowup.to!string : null,
+        st.statusFilter == MessageStatus.needsFollowup && !st.convFilter.length && !st.harnessFilter.length,
+        () @safe {
+            sp.screen = Screen.inbox; sp.statusFilter = MessageStatus.needsFollowup;
+            sp.harnessFilter = ""; sp.convFilter = "";
+            refreshInbox(*sp); sp.tick = sp.tick.value + 1;
+        }, "nav:followups"));
+    entries ~= SidebarEntry.item(SidebarActionItem(
+        "all", lucideLayoutGrid(), "All topics",
+        st.counts.topicCount > 0 ? st.counts.topicCount.to!string : null,
+        !st.statusFilter.length && !st.harnessFilter.length && !st.convFilter.length,
+        () @safe {
+            sp.screen = Screen.inbox; sp.statusFilter = "";
+            sp.harnessFilter = ""; sp.convFilter = "";
+            refreshInbox(*sp); sp.tick = sp.tick.value + 1;
+        }, "nav:all"));
+    entries ~= SidebarEntry.item(SidebarActionItem(
+        "replied", lucideCheck(), "Replied",
+        st.counts.replied > 0 ? st.counts.replied.to!string : null,
+        st.statusFilter == MessageStatus.replied,
+        () @safe {
+            sp.screen = Screen.inbox; sp.statusFilter = MessageStatus.replied;
+            sp.harnessFilter = ""; sp.convFilter = "";
+            refreshInbox(*sp); sp.tick = sp.tick.value + 1;
+        }, "nav:replied"));
+    entries ~= SidebarEntry.item(SidebarActionItem(
+        "invalidated", lucideX(), "Invalidated",
+        st.counts.invalidated > 0 ? st.counts.invalidated.to!string : null,
+        st.statusFilter == MessageStatus.invalidated,
+        () @safe {
+            sp.screen = Screen.inbox; sp.statusFilter = MessageStatus.invalidated;
+            sp.harnessFilter = ""; sp.convFilter = "";
+            refreshInbox(*sp); sp.tick = sp.tick.value + 1;
+        }, "nav:invalidated"));
+
+    entries ~= SidebarEntry.separator();
+
+    SidebarActionItem[] convItems;
+    foreach (ref sc; st.conversations)
+    {
+        auto cid = sc.id;
+        auto iconKey = inferProjectIconKey(sc.title, sc.personaIcon);
+        convItems ~= SidebarActionItem(
+            "conv:" ~ cid,
+            lucideForKey(iconKey),
+            sc.personaName.length ? sc.personaName : sc.title,
+            sc.topicCount > 0 ? sc.topicCount.to!string : null,
+            st.convFilter == cid,
+            makeConvNavClick(sp, cid),
+            "nav:conv:" ~ cid);
+    }
+    Widget convFooter = st.convFilter.length
+        ? HStack(
+            StyledButton("Customize persona", ButtonVariant.bordered, makeEditPersonaClick(sp, st.convFilter))
+                .flexGrow(1)
+        ).paddingXY(4, 2).width(Length.percent(100))
+        : Widget.init;
+    entries ~= SidebarEntry.group(SidebarGroup(
+        "conversations", "Source Conversations", lucideBookOpen(), convItems, convFooter, "None yet"));
+
+    entries ~= SidebarEntry.separator();
+
+    SidebarActionItem[] harnessItems;
+    foreach (ref h; st.harnesses)
+    {
+        auto cnt = st.counts.byHarness.get(h.id, 0);
+        auto prof = findHarnessProfile(st.harnessProfiles, h.id);
+        harnessItems ~= SidebarActionItem(
+            "harness:" ~ h.id,
+            lucideForKey(prof.icon),
+            h.displayName,
+            cnt > 0 ? cnt.to!string : null,
+            st.harnessFilter == h.id,
+            makeHarnessNavClick(sp, h.id),
+            "nav:harness:" ~ h.id);
+    }
+    entries ~= SidebarEntry.group(SidebarGroup(
+        "harnesses", "Harnesses", lucideCpu(), harnessItems, Widget.init, "No harnesses"));
+    return entries;
 }
 
 private Widget buildLeftPane(ref GuiState st) @trusted
 {
-    Widget[] rows;
     auto sp = &st;
-    rows ~= Label("Mailboxes", LabelStyle.caption);
-    rows ~= navItem("Follow-ups", st.counts.needsFollowup, st.statusFilter == MessageStatus.needsFollowup && !st.convFilter.length, () @safe {
-        st.screen = Screen.inbox; st.statusFilter = MessageStatus.needsFollowup; st.harnessFilter = ""; st.convFilter = "";
-        refreshInbox(st); st.tick = st.tick.value + 1;
-    }, lucideSparkles(), "nav:followups");
-    rows ~= navItem("All topics", st.counts.topicCount, !st.statusFilter.length && !st.harnessFilter.length && !st.convFilter.length, () @safe {
-        st.screen = Screen.inbox; st.statusFilter = ""; st.harnessFilter = ""; st.convFilter = "";
-        refreshInbox(st); st.tick = st.tick.value + 1;
-    }, lucideLayoutGrid(), "nav:all");
-    rows ~= navItem("Replied", st.counts.replied, st.statusFilter == MessageStatus.replied, () @safe {
-        st.screen = Screen.inbox; st.statusFilter = MessageStatus.replied; st.harnessFilter = "";
-        refreshInbox(st); st.tick = st.tick.value + 1;
-    }, lucideCheck(), "nav:replied");
-    rows ~= navItem("Invalidated", st.counts.invalidated, st.statusFilter == MessageStatus.invalidated, () @safe {
-        st.screen = Screen.inbox; st.statusFilter = MessageStatus.invalidated; st.harnessFilter = "";
-        refreshInbox(st); st.tick = st.tick.value + 1;
-    }, lucideX(), "nav:invalidated");
+    auto entries = buildSidebarEntries(st);
 
-    rows ~= Separator(false);
-    rows ~= Label("Source Conversations", LabelStyle.caption);
-    if (!st.conversations.length)
-        rows ~= Label("None yet", LabelStyle.secondary);
-    foreach (ref sc; st.conversations)
+    if (st.appPtr !is null)
     {
-        auto cid = sc.id;
-        auto active = (st.convFilter == cid);
-        auto icon = lucideForKey(sc.personaIcon);
-        rows ~= navItem(sc.personaName.length ? sc.personaName : sc.title, sc.topicCount, active,
-            makeConvNavClick(sp, cid), icon, "nav:conv:" ~ cid);
-    }
-    if (st.convFilter.length)
-        rows ~= StyledButton("Customize persona", ButtonVariant.bordered, makeEditPersonaClick(sp, st.convFilter))
-            .width(Length.percent(100));
-
-    rows ~= Separator(false);
-    rows ~= Label("Harnesses", LabelStyle.caption);
-    foreach (ref h; st.harnesses)
-    {
-        auto cnt = st.counts.byHarness.get(h.id, 0);
-        rows ~= navItem(h.displayName, cnt, st.harnessFilter == h.id,
-            makeHarnessNavClick(sp, h.id), null, "nav:harness:" ~ h.id);
+        auto ap = st.appPtr;
+        ap.buildHoverFlyout = (ref UiBuilder ui, float, float) @trusted {
+            const fid = ap.hoverFlyouts.activeId;
+            if (fid == "item:__settings__")
+            {
+                return HStack(Label("Settings", LabelStyle.body).margin(0))
+                    .paddingXY(10, 6).height(Length.percent(100)).alignItems(AlignItems.Center);
+            }
+            return buildSidebarHoverFlyout(entries, fid, () @safe {
+                ap.hoverFlyouts.dismissImmediate();
+            });
+        };
     }
 
-    auto navScroll = ScrollArea_("left-nav",
-        VStack(rows).spacing(3).paddingXY(10, 6).width(Length.percent(100)).alignItems(AlignItems.Stretch)
-    );
     auto footer = DevCentrSidebarFooter(() @safe {
-        st.screen = Screen.settings;
-        if (st.settingsTab == SettingsTab.whatsNew)
-            st.settingsTab = SettingsTab.appearance;
-        st.tick = st.tick.value + 1;
-    }, st.screen == Screen.settings, "nav:settings");
+        sp.screen = Screen.settings;
+        if (sp.settingsTab == SettingsTab.whatsNew)
+            sp.settingsTab = SettingsTab.appearance;
+        sp.tick = sp.tick.value + 1;
+    }, st.screen == Screen.settings, "nav:settings", st.leftCollapsed.value);
 
-    return hintSurface(
-        VStack(navScroll, footer)
-            .spacing(4)
-            .paddingXY(0, 8)
-            .width(Length.percent(100))
-            .height(Length.percent(100))
-            .clipContent(true)
-            .alignItems(AlignItems.Stretch),
-        SurfaceRole.sidebar
-    );
+    Widget[] hdr = st.leftCollapsed.value
+        ? null
+        : [Label("Mailboxes", LabelStyle.caption).margin(0)];
+
+    return CollapsibleSidebar(
+        entries,
+        st.leftCollapsed.value,
+        () @safe {
+            sp.leftCollapsed = !sp.leftCollapsed.value;
+            sp.tick = sp.tick.value + 1;
+        },
+        st.leftWidth.value,
+        56f,
+        hdr,
+        [footer],
+        "scroll:left-nav");
 }
 
 private Widget buildCenterPane(ref GuiState st) @trusted
@@ -715,6 +862,48 @@ private Widget buildCenterPane(ref GuiState st) @trusted
         Spacer(),
         Badge(st.topics.length.to!string ~ " topic(s)", BadgeVariant.secondary)
     ).spacing(6).paddingXY(8, 6).width(Length.percent(100)).alignItems(AlignItems.Center);
+
+    Widget filterBanner;
+    if (st.convFilter.length || st.harnessFilter.length || st.statusFilter.length)
+    {
+        string filterLabel;
+        if (st.convFilter.length)
+        {
+            auto psc = findConversation(st, st.convFilter);
+            filterLabel = "Source: " ~ (psc !is null && psc.personaName.length ? psc.personaName : st.convFilter);
+        }
+        else if (st.harnessFilter.length)
+        {
+            auto prof = findHarnessProfile(st.harnessProfiles, st.harnessFilter);
+            filterLabel = "Harness: " ~ prof.displayName;
+        }
+        else
+        {
+            filterLabel = "Status: " ~ st.statusFilter;
+        }
+        filterBanner = hintSurface(
+            HStack(
+                Badge(filterLabel, BadgeVariant.accent),
+                Spacer(),
+                StyledButton("Clear", ButtonVariant.plain, () @safe {
+                    sp.convFilter = "";
+                    sp.harnessFilter = "";
+                    sp.statusFilter = "";
+                    refreshInbox(*sp);
+                    sp.tick = sp.tick.value + 1;
+                }).height(24).margin(0)
+            ).spacing(6).paddingXY(10, 4).width(Length.percent(100)).alignItems(AlignItems.Center),
+            SurfaceRole.muted, false, 6f);
+    }
+
+    EdgeAccentStyle selAccent;
+    selAccent.edge = AccentEdge.left;
+    selAccent.edgeInset = st.accentEdgeTouching ? 0f : 5f;
+    selAccent.thickness = 3.5f;
+    selAccent.contentGap = 12f;
+
+    EdgeAccentStyle noAccent;
+    noAccent.edge = AccentEdge.none;
 
     Widget[] cards;
     if (st.centerMode == CenterMode.topics)
@@ -734,7 +923,7 @@ private Widget buildCenterPane(ref GuiState st) @trusted
                 auto tid = t.id;
                 bool sel = (tid == st.selectedTopicId && st.readerMode != ReaderMode.compose);
                 bool dropHover = (sp.dropHoverTopicId == tid);
-                auto tint = parseHexColor(t.fallbackTint, ColorRgba.rgb(59, 130, 246));
+                auto hProf = findHarnessProfile(st.harnessProfiles, t.harness);
                 auto iconBadge = hintSurface(
                     Container(Icon(lucideForKey(t.fallbackIcon), 16).width(16).height(16))
                         .padding(8).alignItems(AlignItems.Center),
@@ -742,7 +931,8 @@ private Widget buildCenterPane(ref GuiState st) @trusted
                 // Mail-piece card: Title FIRST, randomized icon underneath when no artwork image exists.
                 Widget[] cardKids = [
                     HStack(
-                        Badge(harnessDisplayName(t.harness), BadgeVariant.secondary),
+                        VectorIcon(lucideForKey(hProf.icon), 13),
+                        Badge(hProf.displayName, BadgeVariant.secondary),
                         Spacer(),
                         Badge(t.messageCount.to!string ~ " msg", BadgeVariant.outline)
                     ).spacing(4).width(Length.percent(100)).alignItems(AlignItems.Center),
@@ -759,9 +949,12 @@ private Widget buildCenterPane(ref GuiState st) @trusted
                         StyledButton("+ Ref", ButtonVariant.plain, makeAddRefClick(sp, tid))
                     ], null, 0f, 4f)
                 ];
-                auto card = VStack(cardKids)
-                    .paddingXY(10, 9).spacing(5)
-                    .width(Length.percent(100)).alignItems(AlignItems.Stretch)
+                auto card = EdgeAccentCard(
+                    (sel || dropHover) ? selAccent : noAccent,
+                    (sel || dropHover) ? SurfaceRole.listRowSelected : SurfaceRole.listRow,
+                    sel || dropHover,
+                    9f, 10f, 5f,
+                    cardKids)
                     .focusable().cursor(CursorShape.Pointer)
                     .onClick(makeTopicCardClick(sp, tid));
                 onGesture(card, makeTopicDragHandler(sp, tid));
@@ -769,9 +962,7 @@ private Widget buildCenterPane(ref GuiState st) @trusted
                     float x, float y, float w, float h) @trusted {
                     recordTopicDropRect(sp, tid, x, y, w, h);
                 });
-                cards ~= hintSurface(card,
-                    (sel || dropHover) ? SurfaceRole.listRowSelected : SurfaceRole.listRow,
-                    dropHover || sel, 9);
+                cards ~= card;
             }
         }
     }
@@ -786,23 +977,36 @@ private Widget buildCenterPane(ref GuiState st) @trusted
                 auto mid = m.id;
                 auto tid = m.topicId;
                 bool sel = (mid == st.selectedId);
-                auto box = VStack(
-                    HStack(Badge(harnessDisplayName(m.harness), BadgeVariant.secondary), Spacer(),
-                        Badge(m.status, BadgeVariant.outline)).spacing(6).width(Length.percent(100)),
+                auto hProf = findHarnessProfile(st.harnessProfiles, m.harness);
+                auto box = EdgeAccentCard(
+                    sel ? selAccent : noAccent,
+                    sel ? SurfaceRole.listRowSelected : SurfaceRole.listRow,
+                    sel,
+                    8f, 10f, 3f,
+                    HStack(
+                        VectorIcon(lucideForKey(hProf.icon), 13),
+                        Badge(hProf.displayName, BadgeVariant.secondary),
+                        Spacer(),
+                        Badge(m.status, BadgeVariant.outline)
+                    ).spacing(6).width(Length.percent(100)).alignItems(AlignItems.Center),
                     Label(m.subject.length ? m.subject : "Follow-up", LabelStyle.headline).wrap(true).width(Length.percent(100)),
                     Label(truncatePreview(m.summary.length ? m.summary : m.bodyText, 120), LabelStyle.secondary)
-                        .wrap(true).width(Length.percent(100))
-                ).paddingXY(10, 8).spacing(3).width(Length.percent(100)).alignItems(AlignItems.Stretch)
+                        .wrap(true).width(Length.percent(100)))
                  .focusable().cursor(CursorShape.Pointer)
                  .onClick(makeMessageCardClick(sp, mid, tid));
-                cards ~= hintSurface(box, sel ? SurfaceRole.listRowSelected : SurfaceRole.listRow, false, 8);
+                cards ~= box;
             }
         }
     }
 
     auto scroll = ScrollArea_("msg-list", LongCol(cards, 6f).padding(8));
-    return VStack(header, Separator(false), scroll)
-        .width(Length.percent(100)).height(Length.percent(100)).alignItems(AlignItems.Stretch);
+    Widget[] topKids = [header];
+    if (filterBanner.id.valid)
+        topKids ~= HStack(filterBanner).paddingXY(8, 2).width(Length.percent(100));
+    topKids ~= Separator(false);
+    topKids ~= scroll;
+    return VStack(topKids)
+        .width(Length.percent(100)).height(Length.percent(100)).minWidth(300f).alignItems(AlignItems.Stretch);
 }
 
 private Widget buildComposePane(ref GuiState st) @trusted
@@ -1046,7 +1250,57 @@ private Widget buildReaderPane(ref GuiState st) @trusted
     auto emailCard = Card(bodyKids);
 
     // 3. Bottom Collapsible Component Zone: Activity Log BEFORE Ending Boilerplate!
-    Widget[] readerStack = [headerCard, emailCard];
+    Widget[] readerStack;
+    if (st.messageSearchOpen.value && !st.messagePoppedOut)
+    {
+        int matchHits = 0;
+        const q = st.messageSearchText.value.strip.toLower;
+        if (q.length)
+        {
+            int countOcc(string hay, string needle) @safe pure nothrow
+            {
+                import std.string : indexOf;
+                int c = 0;
+                size_t pos = 0;
+                while (pos < hay.length)
+                {
+                    const idx = hay[pos .. $].indexOf(needle);
+                    if (idx < 0) break;
+                    c++;
+                    pos += idx + needle.length;
+                }
+                return c;
+            }
+            matchHits += countOcc(m.subject.toLower, q);
+            matchHits += countOcc(m.bodyMarkdown.toLower, q);
+            matchHits += countOcc(m.bodyText.toLower, q);
+            foreach (ref a; m.activityLog)
+            {
+                matchHits += countOcc(a.label.toLower, q);
+                matchHits += countOcc(a.detail.toLower, q);
+            }
+            foreach (ref b; m.endingBoilerplate)
+                matchHits += countOcc(b.label.toLower, q);
+        }
+        Widget[] findKids = [
+            SearchField(st.messageSearchText, "Find in current message...", null, 13f, "Esc", "gent:message-search")
+                .width(Length.auto_()).flexGrow(1).minWidth(60).height(30),
+        ];
+        if (q.length)
+            findKids ~= Badge(matchHits.to!string ~ " hits",
+                matchHits > 0 ? BadgeVariant.accent : BadgeVariant.outline);
+        findKids ~= SoftCloseButton(() @safe {
+            sp.messageSearchOpen = false;
+            sp.messageSearchText = "";
+            sp.tick = sp.tick.value + 1;
+        }, null, false, 26f, 13f).margin(0);
+        readerStack ~= hintSurface(
+            HStack(findKids).spacing(6).paddingXY(8, 6).width(Length.percent(100))
+                .clipContent(true).alignItems(AlignItems.Center),
+            SurfaceRole.card, true, 8f);
+    }
+    readerStack ~= headerCard;
+    readerStack ~= emailCard;
 
     if (m.activityLog.length)
     {
@@ -1199,7 +1453,91 @@ private Widget buildSettingsEmailTab(ref GuiState st) @trusted
         ], null, 0f, 8f)
     ]));
 
-    return VStack(mirrorCard, srvCard).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
+    auto sp = &st;
+    Widget[] profileRows;
+    foreach (ref hp; st.harnessProfiles)
+    {
+        auto featText = hp.features.length ? hp.features.length.to!string ~ " feature(s)" : "basic";
+        profileRows ~= HStack(
+            VectorIcon(lucideForKey(hp.icon), 15),
+            VStack(
+                HStack(
+                    Label(hp.displayName, LabelStyle.headline).margin(0),
+                    Badge(hp.builtIn ? "built-in" : "custom", hp.builtIn ? BadgeVariant.secondary : BadgeVariant.accent),
+                    Badge(featText, BadgeVariant.outline)
+                ).spacing(6).alignItems(AlignItems.Center),
+                Label(hp.localPart ~ "@" ~ (st.cfg.domain.length ? st.cfg.domain : "gent.local"), LabelStyle.caption).margin(0)
+            ).spacing(1).flexGrow(1).minWidth(0)
+        ).spacing(8).paddingXY(4, 3).width(Length.percent(100)).alignItems(AlignItems.Center);
+    }
+
+    HarnessProfile buildDraftProfile() @safe
+    {
+        HarnessProfile p;
+        p.id = st.customHarnessId.value.strip;
+        p.displayName = st.customHarnessName.value.strip;
+        p.localPart = st.customHarnessLocalPart.value.strip;
+        p.icon = st.customHarnessIcon.value.strip.length ? st.customHarnessIcon.value.strip : "terminal";
+        p.accentColor = st.customHarnessAccent.value.strip.length ? st.customHarnessAccent.value.strip : "#E0249A";
+        p.features = ["replies", "activity-log"];
+        return p;
+    }
+
+    Widget[] harnessCardKids = [
+        SectionHeader("Harness Profiles", Badge(st.harnessProfiles.length.to!string ~ " loaded", BadgeVariant.secondary)),
+        Label("Compiled-in profiles plus dynamic user *.kdl files loaded from " ~ userHarnessesDir(), LabelStyle.secondary)
+            .wrap(true).width(Length.percent(100)),
+    ];
+    harnessCardKids ~= profileRows;
+    harnessCardKids ~= Separator(false);
+    harnessCardKids ~= Label("Add or Edit Custom Harness", LabelStyle.headline);
+    harnessCardKids ~= HStack(
+        VStack(Label("ID (slug)", LabelStyle.caption), boundTextField(st.customHarnessId, "e.g., my-agent").width(Length.percent(100)))
+            .spacing(3).flexGrow(1).minWidth(0),
+        VStack(Label("Display Name", LabelStyle.caption), boundTextField(st.customHarnessName, "e.g., My Agent").width(Length.percent(100)))
+            .spacing(3).flexGrow(1).minWidth(0)
+    ).spacing(8).width(Length.percent(100));
+    harnessCardKids ~= HStack(
+        VStack(Label("Email Local-Part", LabelStyle.caption), boundTextField(st.customHarnessLocalPart, "my-agent").width(Length.percent(100)))
+            .spacing(3).flexGrow(1).minWidth(0),
+        VStack(Label("Icon Key", LabelStyle.caption), boundTextField(st.customHarnessIcon, "terminal | code | wrench | globe").width(Length.percent(100)))
+            .spacing(3).flexGrow(1).minWidth(0),
+        VStack(Label("Accent Hex", LabelStyle.caption), boundTextField(st.customHarnessAccent, "#E0249A").width(Length.percent(100)))
+            .spacing(3).width(120)
+    ).spacing(8).width(Length.percent(100));
+    harnessCardKids ~= ButtonWrap([
+        StyledButton("Save custom harness", ButtonVariant.accent, () @trusted {
+            auto draft = buildDraftProfile();
+            if (!draft.id.length) { sp.statusNotice = "Enter a harness ID."; sp.tick = sp.tick.value + 1; return; }
+            try
+            {
+                auto pth = saveCustomHarnessProfile(draft);
+                refreshInbox(*sp);
+                sp.statusNotice = "Saved " ~ pth;
+            }
+            catch (Exception ex)
+            {
+                sp.statusNotice = ex.msg;
+            }
+            sp.tick = sp.tick.value + 1;
+        }),
+        StyledButton("Submit as GitHub Issue", ButtonVariant.bordered, () @trusted {
+            auto draft = buildDraftProfile();
+            if (!draft.id.length) draft = findHarnessProfile(sp.harnessProfiles, "agy");
+            try { browse(buildHarnessIssueUrl(draft)); } catch (Exception) {}
+        }),
+        StyledButton("Submit as PR", ButtonVariant.bordered, () @trusted {
+            auto draft = buildDraftProfile();
+            if (!draft.id.length) draft = findHarnessProfile(sp.harnessProfiles, "agy");
+            copyText(formatHarnessProfileKdl(draft));
+            sp.statusNotice = "Copied KDL snippet to clipboard.";
+            try { browse(buildHarnessPrUrl(draft)); } catch (Exception) {}
+            sp.tick = sp.tick.value + 1;
+        })
+    ], null, 0f, 8f);
+
+    auto profilesCard = settingAnchor(st.deepLink, "settings.harnesses.profiles", Card(harnessCardKids));
+    return VStack(mirrorCard, srvCard, profilesCard).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
 }
 
 private Widget buildSettingsDnsTab(ref GuiState st) @trusted
@@ -1288,7 +1626,22 @@ private void presentGentMailWhatsNewWindow(ref GuiState st) @trusted
     WhatsNewActions acts;
     acts.onOpenUrl = (string url) @safe { try { browse(url); } catch (Exception) {} };
     acts.onOpenSetting = (string target) @safe { jumpToSetting(*sp, target); };
-    showWhatsNewWindow(st.hostHwnd, appName, gentMailVersion, toWhatsNewReleases(st.releases), acts, st.isDark);
+    acts.onOpenInSettings = () @safe {
+        sp.screen = Screen.settings;
+        sp.settingsTab = SettingsTab.whatsNew;
+        sp.settingsShell.selectCategory("whatsNew");
+        sp.tick = sp.tick.value + 1;
+        if (sp.onHostInvalidate !is null)
+            sp.onHostInvalidate();
+    };
+    const(ThemeTokens)* toksPtr = null;
+    ThemeTokens curToks;
+    if (st.appPtr !is null)
+    {
+        curToks = st.appPtr.theme.targetTokens();
+        toksPtr = &curToks;
+    }
+    showWhatsNewWindow(st.hostHwnd, appName, gentMailVersion, toWhatsNewReleases(st.releases), acts, st.isDark, toksPtr);
 }
 
 private Widget buildSettingsWhatsNewTab(ref GuiState st) @trusted
@@ -1315,8 +1668,29 @@ private Widget buildSettingsAppearanceTab(ref GuiState st, float availW = 680f) 
     sopts.accentLabel = "Accent Color";
     sopts.maxWidth = availW;
     auto sp = &st;
+    auto chromeCard = Card([
+        SectionHeader("Inbox Surface & Accent Stripe"),
+        Label("Control the faint top oval magenta glow and whether selected topic card accent bars sit flush against rounded corners or float slightly inset.", LabelStyle.secondary)
+            .wrap(true).width(Length.percent(100)),
+        ButtonWrap([
+            StyledButton(st.topGlowEnabled ? "Top Oval Glow: On" : "Top Oval Glow: Off",
+                st.topGlowEnabled ? ButtonVariant.accent : ButtonVariant.bordered, () @safe {
+                    sp.topGlowEnabled = !sp.topGlowEnabled;
+                    if (sp.appPtr !is null)
+                        sp.appPtr.topTintGlow.enabled = sp.topGlowEnabled;
+                    sp.tick = sp.tick.value + 1;
+                }),
+            StyledButton(st.accentEdgeTouching ? "Card Bar: Edge-touching (0px)" : "Card Bar: Detached (5px)",
+                ButtonVariant.secondary, () @safe {
+                    sp.accentEdgeTouching = !sp.accentEdgeTouching;
+                    sp.tick = sp.tick.value + 1;
+                })
+        ], null, 0f, 8f)
+    ]);
+
     return VStack(
         ThemeSelectorCard(st.themeSync, sopts, () @trusted { sp.tick = sp.tick.value + 1; }),
+        chromeCard,
         BackdropSettingsCard(sp.backdropSettings, (BackdropSettings next) @trusted {
             sp.backdropSettings = next;
             if (sp.hostHwnd !is null)
@@ -1429,9 +1803,45 @@ private Widget buildSettingsScreen(ref GuiState st, float viewW = 1280f, void de
     case SettingsTab.whatsNew: body = buildSettingsWhatsNewTab(st); break;
     case SettingsTab.about: body = buildSettingsAboutTab(st); break;
     }
+    auto sp = &st;
     SettingsChromeActions acts;
-    acts.onBack = () @safe { st.screen = Screen.inbox; st.tick = st.tick.value + 1; };
+    acts.onBack = () @safe {
+        if (sp.settingsDetached)
+        {
+            closeDetachedSettingsWindow();
+            sp.settingsDetached = false;
+        }
+        sp.screen = Screen.inbox;
+        sp.tick = sp.tick.value + 1;
+    };
     acts.backLabel = "Back to Inbox";
+    acts.isDetached = st.settingsDetached;
+    acts.onToggleDockDetach = () @trusted {
+        if (sp.settingsDetached)
+        {
+            closeDetachedSettingsWindow();
+            sp.settingsDetached = false;
+            sp.screen = Screen.settings;
+            sp.tick = sp.tick.value + 1;
+        }
+        else
+        {
+            sp.settingsDetached = true;
+            sp.screen = Screen.inbox;
+            showDetachedSettingsWindow(
+                sp.hostHwnd,
+                appName ~ " — Settings",
+                (ref UiBuilder ui, float vw) @trusted => buildSettingsScreen(*sp, vw, onThemeToggle),
+                () @trusted {
+                    sp.settingsDetached = false;
+                    sp.tick = sp.tick.value + 1;
+                    if (sp.onHostInvalidate !is null)
+                        sp.onHostInvalidate();
+                },
+                940, 700, null, sp.isDark);
+            sp.tick = sp.tick.value + 1;
+        }
+    };
     acts.onOpenUniConfig = () @trusted {
         try { browse(buildPath(gentMailConfigDir(), "config.kdl")); } catch (Exception) {}
     };
@@ -1442,8 +1852,8 @@ private Widget buildSettingsScreen(ref GuiState st, float viewW = 1280f, void de
 
     return SettingsShell(cats[], st.settingsShell, body, acts, (string catId) @safe {
         if (catId.length) st.settingsTab = settingsTabFromId(catId);
-        st.tick = st.tick.value + 1;
-    }, null, 236f, true, true);
+        st.tick = sp.tick.value + 1;
+    }, null, 236f, true, !st.settingsDetached);
 }
 
 private Widget buildRoot(ref GuiState st, float viewW, void delegate() @safe onThemeToggle) @trusted
@@ -1453,14 +1863,33 @@ private Widget buildRoot(ref GuiState st, float viewW, void delegate() @safe onT
     Widget mainBody;
     if (st.screen == Screen.inbox)
     {
-        float lw = st.leftWidth.value;
-        float rw = st.rightWidth.value;
-        clampPaneWidths(viewW, lw, rw, 180f, 320f, 340f, 660f, 260f);
-        st.leftWidth = lw;
-        st.rightWidth = rw;
-        mainBody = ThreePane("gent-mail-3pane",
-            buildLeftPane(st), buildCenterPane(st), buildReaderPane(st),
-            st.leftWidth, st.rightWidth, 180f, 320f, 340f, 660f, 260f);
+        if (st.leftCollapsed.value)
+        {
+            const float availMain = max(660f, viewW - 56f - 1f);
+            const float maxCenter = max(300f, availMain - 360f);
+            auto rightArea = Container(
+                SplitPane("gent-mail-2pane",
+                    buildCenterPane(st),
+                    buildReaderPane(st),
+                    st.centerSplitWidth, false, 300f, maxCenter)
+            ).flexGrow(1).minWidth(0).height(Length.percent(100)).clipContent(true);
+            mainBody = HStack(
+                buildLeftPane(st),
+                Separator(true),
+                rightArea
+            ).spacing(0).width(Length.percent(100)).flexGrow(1).alignItems(AlignItems.Stretch);
+        }
+        else
+        {
+            float lw = st.leftWidth.value;
+            float rw = st.rightWidth.value;
+            clampPaneWidths(viewW, lw, rw, 210f, 340f, 360f, 720f, 300f);
+            st.leftWidth = lw;
+            st.rightWidth = rw;
+            mainBody = ThreePane("gent-mail-3pane",
+                buildLeftPane(st), buildCenterPane(st), buildReaderPane(st),
+                st.leftWidth, st.rightWidth, 210f, 340f, 360f, 720f, 300f);
+        }
     }
     else
     {
@@ -1572,7 +2001,8 @@ int runSelfTest() @trusted
         app.dew.syncFromFramebuffer(cast(uint) c.w, cast(uint) c.h, ScaleFactor(1, 1));
         app.requestRebuild();
         app.rebuild();
-        fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+        if (st.screen != Screen.settings)
+            fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
         layoutTree(app.dew.ui.store, app.dew.root, app.dew.width, app.dew.height);
         app.frame(0);
         auto rep = auditLayout(app.dew.ui.store, app.dew.root, app.dew.list);
@@ -1600,8 +2030,9 @@ int dumpVisualShots(string outDir) @trusted
     version (Windows)
     {
         import dew.screenshot : encodeRgbaToPng;
-        import gent_mail.win32_host : GdiBackend;
+        import gent_mail.win32_host : GdiBackend, installGdiTextMeasure;
         import std.file : mkdirRecurse, write;
+        installGdiTextMeasure();
         mkdirRecurse(outDir);
 
         GuiState st;
@@ -1627,6 +2058,9 @@ int dumpVisualShots(string outDir) @trusted
         DuiApp app;
         auto sp = &st;
         auto ap = &app;
+        st.appPtr = ap;
+        app.topTintGlow.enabled = true;
+        app.topTintGlow.blendHeightPx = 175f;
         app.init((ref UiBuilder ui) @trusted {
             return buildRoot(*sp, ap.dew.width > 0 ? ap.dew.width : 1280f, () @safe {
                 sp.isDark = !sp.isDark;
@@ -1636,11 +2070,20 @@ int dumpVisualShots(string outDir) @trusted
         }, backend);
         initThemeSync(st, ap);
 
-        void snap(string name, Screen scr, SettingsTab tab, ReaderMode rm, bool dark, float w, float h, bool openAct = false)
+        void snap(string name, Screen scr, SettingsTab tab, ReaderMode rm, bool dark, float w, float h,
+            bool openAct = false, bool collapsed = false, bool edgeTouch = false, string convF = "", bool msgFind = false)
         {
             st.screen = scr; st.settingsTab = tab; st.readerMode = rm; st.isDark = dark;
             st.activityExpanded = openAct;
             st.boilerplateExpanded = openAct;
+            st.leftCollapsed = collapsed;
+            st.accentEdgeTouching = edgeTouch;
+            st.convFilter = convF;
+            st.statusFilter = "";
+            st.harnessFilter = "";
+            st.messageSearchOpen = msgFind;
+            refreshInbox(st);
+            app.topTintGlow.enabled = st.topGlowEnabled;
             app.theme.setMode(dark ? ThemeMode.dark : ThemeMode.light);
             if (st.themeSync !is null)
                 app.theme.setTokens(resolvePresetTokens(
@@ -1650,7 +2093,8 @@ int dumpVisualShots(string outDir) @trusted
             backend.resize(cast(uint) w, cast(uint) h);
             app.requestRebuild();
             app.rebuild();
-            fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
+            if (st.screen != Screen.settings)
+                fixIntrinsicSizes(app.dew.ui.store, app.dew.root);
             layoutTree(app.dew.ui.store, app.dew.root, w, h);
             backend.clearColor = app.theme.current.colors.windowBackground;
             app.frame(0);
@@ -1663,10 +2107,14 @@ int dumpVisualShots(string outDir) @trusted
             }
         }
 
-        snap("gentmail_v05_topics_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, true, 1280f, 820f, true);
-        snap("gentmail_v05_topics_light.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, false, 1280f, 820f, false);
-        snap("gentmail_v05_compose_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.compose, true, 1280f, 820f, false);
-        snap("gentmail_v05_settings_about_dark.png", Screen.settings, SettingsTab.about, ReaderMode.thread, true, 1280f, 820f, false);
+        snap("gentmail_v06_topics_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, true, 1280f, 820f, true);
+        snap("gentmail_v06_topics_light.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, false, 1280f, 820f, false);
+        snap("gentmail_v06_collapsed_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, true, 1280f, 820f, false, true);
+        snap("gentmail_v06_touching_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, true, 1280f, 820f, false, false, true, "conv-demo", true);
+        snap("gentmail_v06_settings_email_dark.png", Screen.settings, SettingsTab.email, ReaderMode.thread, true, 1280f, 820f, false);
+        snap("gentmail_v06_settings_appearance_light.png", Screen.settings, SettingsTab.appearance, ReaderMode.thread, false, 1280f, 820f, false);
+        snap("gentmail_v06_settings_about_dark.png", Screen.settings, SettingsTab.about, ReaderMode.thread, true, 1280f, 820f, false);
+        snap("gentmail_v06_narrow_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, true, 960f, 680f, false);
         stdout.flush();
         return 0;
     }
@@ -1680,7 +2128,8 @@ int launchGui() @trusted
     {
         version (GentMailWindowed)
         {
-            import gent_mail.win32_host : systemPrefersDark, Win32HostWindow;
+            import gent_mail.win32_host : installGdiTextMeasure, systemPrefersDark, Win32HostWindow;
+            installGdiTextMeasure();
             GuiState st;
             st.cfg = loadConfig();
             st.dataDir = gentMailDataDir();
@@ -1710,14 +2159,41 @@ int launchGui() @trusted
             DuiApp app;
             auto sp = &st;
             auto ap = &app;
+            st.appPtr = ap;
+            app.topTintGlow.enabled = st.topGlowEnabled;
+            app.topTintGlow.blendHeightPx = 175f;
+            app.bind(st.leftWidth);
+            app.bind(st.rightWidth);
+            app.bind(st.centerSplitWidth);
+            app.bind(st.leftCollapsed);
+            app.bind(st.searchText);
+            app.bind(st.messageSearchOpen);
+            app.bind(st.messageSearchText);
+            app.bind(st.customHarnessId);
+            app.bind(st.customHarnessName);
+            app.bind(st.customHarnessLocalPart);
+            app.bind(st.customHarnessIcon);
+            app.bind(st.customHarnessAccent);
+            app.bind(st.tick);
+
             auto host = new Win32HostWindow(ap);
             st.onHostInvalidate = () @trusted { host.invalidate(); };
+            st.onWinMinimize = () @trusted { host.minimizeWindow(); };
+            st.onWinMaximize = () @trusted { host.toggleMaximize(); st.windowMaximized = host.isMaximized(); st.tick = st.tick.value + 1; };
+            st.onWinClose = () @trusted { host.closeWindow(); };
+            st.onFocusByKey = (string fk) @safe {
+                foreach (i, ref n; ap.dew.ui.store.nodes)
+                    if (n.focusKey == fk) { ap.dew.focus(NodeId(cast(uint) i), true); return; }
+            };
             initThemeSync(st, ap, (bool dark) @trusted {
                 sp.cfg.isDark = dark;
                 host.syncThemeChrome();
                 ap.requestRebuild();
+                if (sp.settingsDetached)
+                    invalidateDetachedSettingsWindow();
             });
             app.init((ref UiBuilder ui) @trusted {
+                sp.windowMaximized = host.isMaximized();
                 auto root = buildRoot(*sp, ap.dew.width > 0 ? ap.dew.width : 1280f, () @safe {
                     if (sp.themeSync !is null)
                         sp.themeSync.toggleGlobalLightDark();
@@ -1728,16 +2204,50 @@ int launchGui() @trusted
                     }
                     sp.tick = sp.tick.value + 1;
                 });
-                fixIntrinsicSizes(ap.dew.ui.store, root.id);
+                if (sp.screen != Screen.settings)
+                    fixIntrinsicSizes(ap.dew.ui.store, root.id);
                 return root;
             }, null);
             host.onKeyPre = (KeyEvent ev) @trusted {
                 if (sp.screen == Screen.settings)
                 {
-                    return handleSettingsHotkeys(ev, sp.settingsShell, (string fk) @safe {
-                        foreach (i, ref n; ap.dew.ui.store.nodes)
-                            if (n.focusKey == fk) { ap.dew.focus(NodeId(cast(uint) i), true); return; }
-                    }, () @safe { sp.screen = Screen.inbox; sp.tick = sp.tick.value + 1; });
+                    return handleSettingsHotkeys(ev, sp.settingsShell, sp.onFocusByKey,
+                        () @safe { sp.screen = Screen.inbox; sp.tick = sp.tick.value + 1; });
+                }
+                if (ev.phase == KeyPhase.Down && ev.ctrl && !ev.alt && (ev.key == "F" || ev.key == "f"))
+                {
+                    if (ev.shift)
+                    {
+                        if (!sp.messagePoppedOut)
+                        {
+                            sp.messageSearchOpen = true;
+                            sp.tick = sp.tick.value + 1;
+                            if (sp.onFocusByKey !is null)
+                                sp.onFocusByKey("gent:message-search");
+                            return true;
+                        }
+                        return false;
+                    }
+                    if (sp.onFocusByKey !is null)
+                        sp.onFocusByKey("gent:global-search");
+                    return true;
+                }
+                if (ev.phase == KeyPhase.Down && ev.key == "Escape")
+                {
+                    if (sp.messageSearchOpen.value)
+                    {
+                        sp.messageSearchOpen = false;
+                        sp.messageSearchText = "";
+                        sp.tick = sp.tick.value + 1;
+                        return true;
+                    }
+                    if (sp.searchText.value.length)
+                    {
+                        sp.searchText = "";
+                        refreshInbox(*sp);
+                        sp.tick = sp.tick.value + 1;
+                        return true;
+                    }
                 }
                 return false;
             };

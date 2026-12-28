@@ -294,6 +294,6 @@ unittest
 
     auto rels = loadWhatsNewReleases();
     assert(rels.length >= 2);
-    assert(rels[0].versionText == "0.5.0");
+    assert(rels[0].versionText == "0.6.0");
     assert(rels[0].items.length >= 2);
 }

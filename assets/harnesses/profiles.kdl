@@ -1,0 +1,122 @@
+// Declarative compiled-in harness profiles for Gent Mail.
+// Users may drop additional `*.kdl` files under `%LOCALAPPDATA%\DevCentr\GentMail\harnesses\`
+// (or `~/.config/devcentr/gent-mail/harnesses/`) to extend or override profiles at runtime.
+
+harness "gent-mail" {
+    display-name "Gent Mail Hub"
+    local-part "gent-mail"
+    icon "layers"
+    accent-color "#E0249A"
+    feature "deeplinks"
+    feature "replies"
+    feature "activity-log"
+    feature "file-chips"
+}
+
+harness "agy" {
+    display-name "Antigravity"
+    local-part "antigravity"
+    icon "sparkles"
+    accent-color "#E0249A"
+    feature "deeplinks"
+    feature "replies"
+    feature "activity-log"
+    feature "file-chips"
+}
+
+harness "cursor" {
+    display-name "Cursor"
+    local-part "cursor"
+    icon "code"
+    accent-color "#38BDF8"
+    feature "deeplinks"
+    feature "replies"
+    feature "activity-log"
+    feature "file-chips"
+}
+
+harness "claude" {
+    display-name "Claude"
+    local-part "claude"
+    icon "book-open"
+    accent-color "#D97706"
+    feature "replies"
+    feature "activity-log"
+    feature "file-chips"
+}
+
+harness "codex" {
+    display-name "Codex"
+    local-part "codex"
+    icon "terminal"
+    accent-color "#10B981"
+    feature "replies"
+    feature "activity-log"
+    feature "file-chips"
+}
+
+harness "opencode" {
+    display-name "OpenCode"
+    local-part "opencode"
+    icon "wrench"
+    accent-color "#8B5CF6"
+    feature "replies"
+    feature "activity-log"
+}
+
+harness "gemini-cli" {
+    display-name "Gemini CLI"
+    local-part "gemini"
+    icon "globe"
+    accent-color "#3B82F6"
+    feature "replies"
+    feature "activity-log"
+}
+
+harness "grok" {
+    display-name "Grok"
+    local-part "grok"
+    icon "activity"
+    accent-color "#F43F5E"
+    feature "replies"
+    feature "activity-log"
+}
+
+harness "grok-bot" {
+    display-name "Grok Bot"
+    local-part "grok-bot"
+    icon "gauge"
+    accent-color "#EC4899"
+    feature "replies"
+    feature "activity-log"
+}
+
+harness "harness" {
+    display-name "DevCentr Harness"
+    local-part "harness"
+    icon "cpu"
+    accent-color "#06B6D4"
+    feature "deeplinks"
+    feature "replies"
+    feature "activity-log"
+    feature "file-chips"
+}
+
+harness "hermes" {
+    display-name "Hermes"
+    local-part "hermes"
+    icon "shield"
+    accent-color "#14B8A6"
+    feature "replies"
+    feature "activity-log"
+}
+
+harness "t3code" {
+    display-name "T3 Code"
+    local-part "t3code"
+    icon "layout-grid"
+    accent-color "#A855F7"
+    feature "deeplinks"
+    feature "replies"
+    feature "activity-log"
+}

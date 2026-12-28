@@ -1,3 +1,40 @@
+release "0.6.0" {
+    summary "Adds a seamless extended title bar with a faint top oval tint glow, collapsible icon-only left panel with hover flyouts, EdgeAccentCard spacing, declarative harness profiles with custom harness management, live split-pane resizing, and keyboard search shortcuts."
+    full-notes-host "GitHub"
+    full-notes-url "https://github.com/dev-centr/gent-mail/releases/tag/v0.6.0"
+    item {
+        icon "palette"
+        title "Seamless extended title bar with top tint glow"
+        body "Window chrome blends into the inbox with a faint magenta oval glow across the top edge and contents, while preserving native Windows 11 corners, drag, and Snap Layouts."
+        setting-target "settings.appearance"
+        action-label "Open this setting"
+    }
+    item {
+        icon "layout"
+        title "Collapsible icon-only left panel with hover overlays"
+        body "Collapse the sidebar to a compact icon rail. Hovering a section icon for half a second opens a scrollable list overlay; hovering a mailbox icon shows its name."
+    }
+    item {
+        icon "layers"
+        title "EdgeAccentCard spacing & customizable edge offset"
+        body "Selected topic cards now keep generous breathing room between the accent stripe and text, with a toggle between edge-touching and detached accent bars."
+        setting-target "settings.appearance"
+        action-label "Open this setting"
+    }
+    item {
+        icon "terminal"
+        title "Declarative harness profiles & custom harnesses"
+        body "Built-in and user-added harness KDL profiles drive sidebar icons and features, with forms to add custom harnesses and submit them as a GitHub issue or PR."
+        setting-target "settings.email.mirror"
+        action-label "Open this setting"
+    }
+    item {
+        icon "search"
+        title "Ctrl+F global search & Ctrl+Shift+F find in message"
+        body "Search bar sits centered in the top bar with a right-aligned Ctrl+F key combo badge. Press Ctrl+Shift+F to search inside the active message thread."
+    }
+}
+
 release "0.5.0" {
     summary "Adds source-conversation persona buckets, simulated mail-piece topic cards, drag-and-drop merge and reference composition, 3-layer email structure (Activity Log before Ending Boilerplate), Antigravity file/diff chips, context-locked live report viewer, and Typst PDF export."
     full-notes-host "GitHub"

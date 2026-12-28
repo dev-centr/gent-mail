@@ -16,8 +16,10 @@ import std.utf : toUTF16, toUTF16z;
 import dew;
 import dui;
 import dui.window.font_defaults : loadDuiDefaultFonts, resolveDuiDefaultFontFamily;
-import dui.window.frame_chrome : syncNativeWindowFrame;
+import dui.window.frame_chrome : applyExtendedTitleBarFrame, handleExtendedTitleBarNcCalcSize,
+    hitTestExtendedTitleBar, syncNativeWindowFrame;
 import dui.window.frame_pacer : Win32FramePacer, WM_APP_FRAME_TICK;
+import dew.raster : blitImageSurface, PixelSurface, RasterClip;
 import gent_mail.ui_kit;
 
 private enum UINT WM_RBUTTONUP_ = 0x0205;
@@ -508,6 +510,16 @@ final class GdiBackend : RenderBackend
                 drawPathStrokeAA(cmd.param > 0 ? cmd.param : 1.5f, cmd.color);
                 break;
             case DrawOp.ImageBlit:
+                flushGdi();
+                if (cmd.pixels.length && cmd.srcW > 0 && cmd.srcH > 0)
+                {
+                    const auto cl = clips[clipDepth > 0 ? clipDepth - 1 : 0];
+                    PixelSurface surf = PixelSurface(cast(ubyte*) bits, width, height, width * 4, true,
+                        RasterClip(cl.x0, cl.y0, cl.x1, cl.y1));
+                    blitImageSurface(surf, cmd.x, cmd.y, cmd.w, cmd.h, cmd.srcW, cmd.srcH,
+                        cmd.pixels, cmd.alpha, cmd.imageFit, cmd.imageAlignX, cmd.imageAlignY,
+                        cmd.imageTileScale, cmd.cornerRadius);
+                }
                 break;
             case DrawOp.GlassRegion:
                 break;
@@ -818,6 +830,32 @@ final class Win32HostWindow
     void delegate() onTick;
     void delegate(bool dark) onSystemTheme;
     bool delegate(uint msg) onCustomMessage;
+    bool seamlessTitleBar = true;
+    float titleBarHeightPx = 46f;
+    bool windowMaximized;
+
+    bool isMaximized() @trusted nothrow
+    {
+        return hwnd !is null && IsZoomed(hwnd) != 0;
+    }
+
+    void minimizeWindow() @trusted nothrow
+    {
+        if (hwnd !is null)
+            ShowWindow(hwnd, SW_MINIMIZE);
+    }
+
+    void toggleMaximize() @trusted nothrow
+    {
+        if (hwnd !is null)
+            ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    }
+
+    void closeWindow() @trusted nothrow
+    {
+        if (hwnd !is null)
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
 
     this(DuiApp* appPtr) @trusted
     {
@@ -870,8 +908,10 @@ final class Win32HostWindow
         scale = dpiFor(hwnd) / 96.0f;
         gMeasureScale = effectiveScale();
         backend.overlayScale = effectiveScale();
-        backend.overlays = () @trusted { return scrollThumbs(app.dew.ui.store); };
+        backend.overlays = null; // DUI ScrollbarController paints single native scrollbar
         app.dew.backend = backend;
+        if (seamlessTitleBar)
+            applyExtendedTitleBarFrame(cast(void*) hwnd);
         syncSize();
         syncThemeChrome();
         framePacer = new Win32FramePacer();
@@ -1026,7 +1066,13 @@ final class Win32HostWindow
             invalidate();
             syncFramePacer();
         }
-        else if (ev.phase == PointerPhase.Down || handled || app.hoveredNode != prevHover)
+        else if (ev.phase == PointerPhase.Move && (app.needsRebuild || app.isResizing() || app.scrollbars.isDragging()))
+        {
+            RedrawWindow(hwnd, null, null, RDW_INVALIDATE_ | RDW_UPDATENOW_ | RDW_NOERASE_);
+            syncFramePacer();
+        }
+        else if (ev.phase == PointerPhase.Down || handled || app.hoveredNode != prevHover
+            || app.hoverFlyouts.hasActiveTimer())
         {
             invalidate();
             syncFramePacer();
@@ -1174,9 +1220,60 @@ final class Win32HostWindow
             return 0;
         case WM_ERASEBKGND:
             return 1;
+        case WM_NCCALCSIZE:
+            if (seamlessTitleBar)
+                return handleExtendedTitleBarNcCalcSize(hwnd, wp, lp);
+            break;
+        case WM_NCHITTEST:
+            if (seamlessTitleBar && app !is null)
+            {
+                const int sx = cast(short) LOWORD(lp);
+                const int sy = cast(short) HIWORD(lp);
+                POINT pt = POINT(sx, sy);
+                ScreenToClient(hwnd, &pt);
+                const eff = effectiveScale();
+                const float lx = pt.x / eff;
+                const float ly = pt.y / eff;
+                bool overControl = false;
+                if (ly >= 0f && ly < titleBarHeightPx)
+                {
+                    auto role = hitTestWindowRole(app.dew.ui.store, app.dew.root, lx, ly);
+                    if (role == HitTestRole.client)
+                    {
+                        auto hit = hitTestBox(app.dew.ui.store, app.dew.root, lx, ly);
+                        if (hit.valid)
+                            overControl = true;
+                    }
+                }
+                return hitTestExtendedTitleBar(hwnd, sx, sy, eff, titleBarHeightPx, overControl);
+            }
+            break;
+        case WM_NCLBUTTONDOWN:
+            if (seamlessTitleBar && (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE))
+                return 0;
+            break;
+        case WM_NCLBUTTONUP:
+            if (seamlessTitleBar)
+            {
+                if (wp == HTMINBUTTON) { minimizeWindow(); return 0; }
+                if (wp == HTMAXBUTTON) { toggleMaximize(); return 0; }
+                if (wp == HTCLOSE) { closeWindow(); return 0; }
+            }
+            break;
+        case WM_NCMOUSEMOVE:
+            if (seamlessTitleBar && (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE))
+            {
+                POINT pt = POINT(cast(short) LOWORD(lp), cast(short) HIWORD(lp));
+                ScreenToClient(hwnd, &pt);
+                const eff = effectiveScale();
+                onPointer(mouseMove(pt.x / eff, pt.y / eff, false));
+                return 0;
+            }
+            break;
         case WM_SIZE:
             if (app !is null && wp != SIZE_MINIMIZED)
             {
+                windowMaximized = (wp == SIZE_MAXIMIZED);
                 syncSize();
                 invalidate();
             }
@@ -1308,10 +1405,10 @@ final class Win32HostWindow
                 ScreenToClient(hwnd, &pt);
                 const eff = effectiveScale();
                 layoutForInput();
-                if (gent_mail.ui_kit.wheelScroll(app.dew.ui.store, pt.x / eff, pt.y / eff, -delta / 120.0f * 48f))
+                if (app.wheel(wheelEvent(pt.x / eff, pt.y / eff, 0, delta / 120.0f)))
                 {
-                    app.requestRebuild();
                     invalidate();
+                    syncFramePacer();
                 }
             }
             return 0;
