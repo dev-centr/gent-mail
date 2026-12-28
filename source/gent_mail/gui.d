@@ -62,6 +62,7 @@ enum SettingsTab : ubyte
     dns,
     updates,
     whatsNew,
+    about,
 }
 
 enum CenterMode : ubyte
@@ -616,7 +617,6 @@ private Widget buildTopBar(ref GuiState st) @trusted
         : SearchField(st.searchText, "Search topics...").width(180);
     return HStack(
         Label(appName, LabelStyle.title3).margin(0),
-        Badge("v" ~ gentMailVersion, BadgeVariant.accent),
         Spacer(),
         searchBox,
         StyledButton("+ New Email", ButtonVariant.accent, () @safe {
@@ -1272,6 +1272,8 @@ private void jumpToSetting(ref GuiState st, string targetId) @safe
             st.settingsTab = SettingsTab.dns;
         else if (targetId == "settings.updates" || targetId == "settings.debug" || targetId == "settings.logs")
             st.settingsTab = SettingsTab.updates;
+        else if (targetId == "settings.about")
+            st.settingsTab = SettingsTab.about;
         else
             st.settingsTab = SettingsTab.email;
     });
@@ -1335,6 +1337,49 @@ private Widget buildSettingsAppearanceTab(ref GuiState st, float availW = 680f) 
     ).spacing(12).width(Length.percent(100)).alignItems(AlignItems.Stretch);
 }
 
+private Widget aboutKvRow(string key, string val) @safe
+{
+    return HStack(
+        Label(key ~ ":", LabelStyle.headline).width(120),
+        Label(val, LabelStyle.secondary).wrap(true).flexGrow(1).minWidth(0)
+    ).spacing(8).width(Length.percent(100)).alignItems(AlignItems.Start);
+}
+
+private Widget buildSettingsAboutTab(ref GuiState st) @trusted
+{
+    auto sp = &st;
+    return settingAnchor(st.deepLink, "settings.about", Card([
+        SectionHeader(appName, Badge("v" ~ gentMailVersion, BadgeVariant.accent)),
+        Label("Local agent follow-up inbox, shadcn/ui HTML report server, and per-harness email bridge.", LabelStyle.secondary)
+            .wrap(true).width(Length.percent(100)),
+        Separator(false),
+        aboutKvRow("Version", "v" ~ gentMailVersion),
+        aboutKvRow("Build", buildId()),
+        aboutKvRow("Toolkit", "D + dui / dew / tgc"),
+        aboutKvRow("License", "MIT"),
+        aboutKvRow("Repository", repoSlug),
+        Separator(false),
+        ButtonWrap([
+            StyledButton("GitHub Releases", ButtonVariant.accent, () @trusted {
+                try { browse("https://github.com/" ~ repoSlug ~ "/releases"); } catch (Exception) {}
+            }),
+            StyledButton("Report an issue", ButtonVariant.bordered, () @trusted {
+                try { browse(issuesUrl); } catch (Exception) {}
+            }),
+            StyledButton("What's new", ButtonVariant.secondary, () @safe {
+                sp.settingsTab = SettingsTab.whatsNew;
+                sp.settingsShell.selectCategory("whatsNew");
+                sp.tick = sp.tick.value + 1;
+            }),
+            StyledButton("Updates & Diagnostics", ButtonVariant.bordered, () @safe {
+                sp.settingsTab = SettingsTab.updates;
+                sp.settingsShell.selectCategory("updates");
+                sp.tick = sp.tick.value + 1;
+            })
+        ], null, 0f, 8f)
+    ]));
+}
+
 private SettingsTab settingsTabFromId(string id) @safe pure nothrow
 {
     switch (id)
@@ -1344,6 +1389,7 @@ private SettingsTab settingsTabFromId(string id) @safe pure nothrow
     case "dns": return SettingsTab.dns;
     case "updates": return SettingsTab.updates;
     case "whatsNew": return SettingsTab.whatsNew;
+    case "about": return SettingsTab.about;
     default: return SettingsTab.appearance;
     }
 }
@@ -1357,17 +1403,19 @@ private string settingsIdFromTab(SettingsTab t) @safe pure nothrow
     case SettingsTab.dns: return "dns";
     case SettingsTab.updates: return "updates";
     case SettingsTab.whatsNew: return "whatsNew";
+    case SettingsTab.about: return "about";
     }
 }
 
 private Widget buildSettingsScreen(ref GuiState st, float viewW = 1280f, void delegate() @safe onThemeToggle = null) @trusted
 {
-    static immutable SettingsCategorySpec[5] cats = [
+    static immutable SettingsCategorySpec[6] cats = [
         SettingsCategorySpec("appearance", "Appearance", "Themes, backdrop glass, accents, and rendering.", null, "Find appearance settings…"),
         SettingsCategorySpec("email", "Email & Harnesses", "Mirroring, invalidation, and loopback server port.", null, "Filter email settings…"),
         SettingsCategorySpec("dns", "DNS Setup Wizard", "Cloudflare and explicit literal forwarding rules.", null, "Filter DNS settings…"),
         SettingsCategorySpec("updates", "Updates & Diagnostics", "Version, updates, debug info, and logs.", null, "Filter updates settings…"),
         SettingsCategorySpec("whatsNew", "What's new", "Release highlights for Gent Mail.", null, "Filter highlights…"),
+        SettingsCategorySpec("about", "About", "Version, license, and project links for Gent Mail.", null, "Filter about…"),
     ];
     st.settingsShell.activeCategoryId = settingsIdFromTab(st.settingsTab);
     const float bodyAvailW = max(320f, viewW - 236f - 64f);
@@ -1379,6 +1427,7 @@ private Widget buildSettingsScreen(ref GuiState st, float viewW = 1280f, void de
     case SettingsTab.dns: body = buildSettingsDnsTab(st); break;
     case SettingsTab.updates: body = buildSettingsUpdatesTab(st); break;
     case SettingsTab.whatsNew: body = buildSettingsWhatsNewTab(st); break;
+    case SettingsTab.about: body = buildSettingsAboutTab(st); break;
     }
     SettingsChromeActions acts;
     acts.onBack = () @safe { st.screen = Screen.inbox; st.tick = st.tick.value + 1; };
@@ -1507,6 +1556,8 @@ int runSelfTest() @trusted
         ViewCase("settings-dns-light", Screen.settings, SettingsTab.dns, ReaderMode.thread, false, 1280f, 820f),
         ViewCase("settings-updates-dark", Screen.settings, SettingsTab.updates, ReaderMode.thread, true, 1280f, 820f),
         ViewCase("settings-whatsnew-light", Screen.settings, SettingsTab.whatsNew, ReaderMode.thread, false, 1280f, 820f),
+        ViewCase("settings-about-dark", Screen.settings, SettingsTab.about, ReaderMode.thread, true, 1280f, 820f),
+        ViewCase("settings-about-760", Screen.settings, SettingsTab.about, ReaderMode.thread, true, 760f, 640f),
     ];
 
     foreach (c; cases)
@@ -1615,6 +1666,7 @@ int dumpVisualShots(string outDir) @trusted
         snap("gentmail_v05_topics_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, true, 1280f, 820f, true);
         snap("gentmail_v05_topics_light.png", Screen.inbox, SettingsTab.appearance, ReaderMode.thread, false, 1280f, 820f, false);
         snap("gentmail_v05_compose_dark.png", Screen.inbox, SettingsTab.appearance, ReaderMode.compose, true, 1280f, 820f, false);
+        snap("gentmail_v05_settings_about_dark.png", Screen.settings, SettingsTab.about, ReaderMode.thread, true, 1280f, 820f, false);
         stdout.flush();
         return 0;
     }

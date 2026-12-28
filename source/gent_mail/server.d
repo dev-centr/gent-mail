@@ -300,7 +300,6 @@ details.layer-box summary { cursor: pointer; font-size: 13px; }
   <header class="bar">
     <img src="/icon.svg" alt="Gent Mail" width="22" height="22">
     <span class="title">Gent Mail</span>
-    <span class="pill">v` ~ gentMailVersion ~ `</span>
     <div class="spacer"></div>
     <input id="searchBox" type="search" placeholder="Search topics...">
     <button type="button" class="primary" id="newEmailBtn">+ New Email</button>
