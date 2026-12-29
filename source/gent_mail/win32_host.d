@@ -829,7 +829,8 @@ final class Win32HostWindow
     bool delegate(KeyEvent) @safe onKeyPre;
     void delegate() onTick;
     void delegate(bool dark) onSystemTheme;
-    bool delegate(uint msg) onCustomMessage;
+    bool delegate(uint msg, size_t wp, ptrdiff_t lp) onCustomMessage;
+    void delegate(bool stillAnimating) onThemeAnimationState;
     bool seamlessTitleBar = true;
     float titleBarHeightPx = 46f;
     bool windowMaximized;
@@ -990,7 +991,7 @@ final class Win32HostWindow
         return cast(int) msg.wParam;
     }
 
-    private void syncFramePacer() @trusted
+    void syncFramePacer() @trusted
     {
         if (framePacer is null || app is null)
             return;
@@ -1043,6 +1044,8 @@ final class Win32HostWindow
         backend.target = dc;
         app.frame(app.theme.animating ? (dt > 64 ? 64 : dt) : 0);
         backend.target = null;
+        if (onThemeAnimationState !is null)
+            onThemeAnimationState(app.theme.animating);
     }
 
     private void onPointer(PointerEvent ev) @trusted
@@ -1213,6 +1216,8 @@ final class Win32HostWindow
 
     package LRESULT handle(UINT msg, WPARAM wp, LPARAM lp) @trusted
     {
+        if (onCustomMessage !is null && onCustomMessage(msg, cast(size_t) wp, cast(ptrdiff_t) lp))
+            return 0;
         switch (msg)
         {
         case WM_PAINT:
@@ -1349,6 +1354,8 @@ final class Win32HostWindow
                     if (framePacer !is null)
                         framePacer.setActive(false);
                 }
+                if (onThemeAnimationState !is null)
+                    onThemeAnimationState(app.theme.animating);
             }
             return 0;
         case WM_TIMER:
@@ -1465,8 +1472,6 @@ final class Win32HostWindow
             }
             return 0;
         case WM_SETTINGCHANGE:
-            if (onCustomMessage !is null && onCustomMessage(msg))
-                return 0;
             if (onSystemTheme !is null)
                 onSystemTheme(systemPrefersDark());
             break;
@@ -1490,8 +1495,6 @@ final class Win32HostWindow
             PostQuitMessage(0);
             return 0;
         default:
-            if (onCustomMessage !is null && onCustomMessage(msg))
-                return 0;
             break;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
