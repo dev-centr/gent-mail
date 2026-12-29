@@ -3,6 +3,7 @@ command "gent-mail" {
     summary "Local agent follow-up inbox, HTML report server, and per-harness email bridge."
     homepage "https://github.com/dev-centr/gent-mail"
     issues "https://github.com/dev-centr/gent-mail/issues"
+    background "#0E131B"
     topic "examples" {
         summary "Quick examples"
         inline #true
