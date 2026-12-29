@@ -19,7 +19,7 @@ import dui.window.font_defaults : loadDuiDefaultFonts, resolveDuiDefaultFontFami
 import dui.window.frame_chrome : applyExtendedTitleBarFrame, handleExtendedTitleBarNcCalcSize,
     hitTestExtendedTitleBar, syncNativeWindowFrame;
 import dui.window.frame_pacer : Win32FramePacer, WM_APP_FRAME_TICK;
-import dew.raster : blitImageSurface, PixelSurface, RasterClip;
+import dew.raster;
 import gent_mail.ui_kit;
 
 private enum UINT WM_RBUTTONUP_ = 0x0205;
@@ -293,6 +293,17 @@ final class GdiBackend : RenderBackend
     private struct Clip
     {
         int x0, y0, x1, y1;
+        bool hasRoundedRect = false;
+        float rx = 0, ry = 0, rw = 0, rh = 0, rRadius = 0;
+    }
+
+    private RasterClip currentRasterClip() const @safe @nogc nothrow
+    {
+        const auto cl = clips[clipDepth > 0 ? clipDepth - 1 : 0];
+        static if (__traits(compiles, RasterClip.init.hasRoundedRect))
+            return RasterClip(cl.x0, cl.y0, cl.x1, cl.y1, cl.hasRoundedRect, cl.rx, cl.ry, cl.rw, cl.rh, cl.rRadius);
+        else
+            return RasterClip(cl.x0, cl.y0, cl.x1, cl.y1);
     }
 
     private Clip[32] clips;
@@ -380,13 +391,70 @@ final class GdiBackend : RenderBackend
             {
             case DrawOp.FillRect:
                 flushGdi();
-                coverRect(cmd.x, cmd.y, cmd.w, cmd.h, 0, 0, cmd.color);
-                rrX = float.nan;
+                {
+                    const auto cl = clips[clipDepth > 0 ? clipDepth - 1 : 0];
+                    static if (__traits(compiles, fillRadialRectRaster(
+                        PixelSurface.init, 0f, 0f, 1f, 1f, 0f, 0f, 0f, 1f, 1f, 0, 0, 0, 0, 0, 0, 0, 0)))
+                    {
+                        if (cmd.isRadial || cl.hasRoundedRect)
+                        {
+                            PixelSurface surf = PixelSurface(cast(ubyte*) bits, width, height, width * 4, true,
+                                currentRasterClip());
+                            if (cmd.isRadial)
+                            {
+                                fillRadialRectRaster(surf, cmd.x, cmd.y, cmd.w, cmd.h, 0,
+                                    cmd.radialCenterX, cmd.radialCenterY, cmd.radialRadius, cmd.radialScaleY,
+                                    cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a,
+                                    cmd.color2.r, cmd.color2.g, cmd.color2.b, cmd.color2.a);
+                            }
+                            else
+                            {
+                                fillRectRaster(surf, cmd.x, cmd.y, cmd.w, cmd.h,
+                                    cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+                            }
+                            rrX = float.nan;
+                            break;
+                        }
+                    }
+                    coverRect(cmd.x, cmd.y, cmd.w, cmd.h, 0, 0, cmd.color);
+                    rrX = float.nan;
+                }
                 break;
             case DrawOp.FillRoundedRect:
                 flushGdi();
-                coverRect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.param, 0, cmd.color);
-                rrX = cmd.x; rrY = cmd.y; rrW = cmd.w; rrH = cmd.h; rrR = cmd.param;
+                {
+                    const auto cl = clips[clipDepth > 0 ? clipDepth - 1 : 0];
+                    static if (__traits(compiles, fillBlurredRoundedRectRaster(
+                        PixelSurface.init, 0f, 0f, 1f, 1f, 0f, 1f, 0, 0, 0, 0)))
+                    {
+                        if (cmd.blurStdDev > 0.0f || cmd.isRadial || cl.hasRoundedRect)
+                        {
+                            PixelSurface surf = PixelSurface(cast(ubyte*) bits, width, height, width * 4, true,
+                                currentRasterClip());
+                            if (cmd.blurStdDev > 0.0f)
+                            {
+                                fillBlurredRoundedRectRaster(surf, cmd.x, cmd.y, cmd.w, cmd.h, cmd.param,
+                                    cmd.blurStdDev, cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+                            }
+                            else if (cmd.isRadial)
+                            {
+                                fillRadialRectRaster(surf, cmd.x, cmd.y, cmd.w, cmd.h, cmd.param,
+                                    cmd.radialCenterX, cmd.radialCenterY, cmd.radialRadius, cmd.radialScaleY,
+                                    cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a,
+                                    cmd.color2.r, cmd.color2.g, cmd.color2.b, cmd.color2.a);
+                            }
+                            else
+                            {
+                                fillRoundedRectRaster(surf, cmd.x, cmd.y, cmd.w, cmd.h, cmd.param,
+                                    cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+                            }
+                            rrX = cmd.x; rrY = cmd.y; rrW = cmd.w; rrH = cmd.h; rrR = cmd.param;
+                            break;
+                        }
+                    }
+                    coverRect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.param, 0, cmd.color);
+                    rrX = cmd.x; rrY = cmd.y; rrW = cmd.w; rrH = cmd.h; rrR = cmd.param;
+                }
                 break;
             case DrawOp.StrokeRect:
                 {
@@ -399,7 +467,32 @@ final class GdiBackend : RenderBackend
                 break;
             case DrawOp.FillCircle:
                 flushGdi();
-                coverRect(cmd.x - cmd.param, cmd.y - cmd.param, cmd.param * 2, cmd.param * 2, cmd.param, 0, cmd.color);
+                {
+                    const auto cl = clips[clipDepth > 0 ? clipDepth - 1 : 0];
+                    static if (__traits(compiles, fillRadialCircleRaster(
+                        PixelSurface.init, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0, 0, 0, 0, 0, 0, 0, 0)))
+                    {
+                        if (cmd.isRadial || cl.hasRoundedRect)
+                        {
+                            PixelSurface surf = PixelSurface(cast(ubyte*) bits, width, height, width * 4, true,
+                                currentRasterClip());
+                            if (cmd.isRadial)
+                            {
+                                fillRadialCircleRaster(surf, cmd.x, cmd.y, cmd.param,
+                                    cmd.radialCenterX, cmd.radialCenterY, cmd.radialRadius, cmd.radialScaleY,
+                                    cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a,
+                                    cmd.color2.r, cmd.color2.g, cmd.color2.b, cmd.color2.a);
+                            }
+                            else
+                            {
+                                fillCircleRaster(surf, cmd.x, cmd.y, cmd.param,
+                                    cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+                            }
+                            break;
+                        }
+                    }
+                    coverRect(cmd.x - cmd.param, cmd.y - cmd.param, cmd.param * 2, cmd.param * 2, cmd.param, 0, cmd.color);
+                }
                 break;
             case DrawOp.StrokeCircle:
                 flushGdi();
@@ -419,7 +512,8 @@ final class GdiBackend : RenderBackend
                 break;
             case DrawOp.ClipPush:
                 pushClip(cast(int) cmd.x, cast(int) cmd.y, cast(int)(cmd.x + cmd.w + 0.999f),
-                    cast(int)(cmd.y + cmd.h + 0.999f));
+                    cast(int)(cmd.y + cmd.h + 0.999f),
+                    cmd.cornerRadius, cmd.x, cmd.y, cmd.w, cmd.h);
                 break;
             case DrawOp.ClipPop:
                 popClip();
@@ -513,9 +607,8 @@ final class GdiBackend : RenderBackend
                 flushGdi();
                 if (cmd.pixels.length && cmd.srcW > 0 && cmd.srcH > 0)
                 {
-                    const auto cl = clips[clipDepth > 0 ? clipDepth - 1 : 0];
                     PixelSurface surf = PixelSurface(cast(ubyte*) bits, width, height, width * 4, true,
-                        RasterClip(cl.x0, cl.y0, cl.x1, cl.y1));
+                        currentRasterClip());
                     blitImageSurface(surf, cmd.x, cmd.y, cmd.w, cmd.h, cmd.srcW, cmd.srcH,
                         cmd.pixels, cmd.alpha, cmd.imageFit, cmd.imageAlignX, cmd.imageAlignY,
                         cmd.imageTileScale, cmd.cornerRadius);
@@ -554,10 +647,16 @@ final class GdiBackend : RenderBackend
         }
     }
 
-    private void pushClip(int x0, int y0, int x1, int y1) @trusted @nogc nothrow
+    private void pushClip(int x0, int y0, int x1, int y1,
+        float radius = 0.0f, float rx = 0, float ry = 0, float rw = 0, float rh = 0) @trusted @nogc nothrow
     {
         const prev = clips[clipDepth - 1];
-        const next = Clip(max(prev.x0, x0), max(prev.y0, y0), min(prev.x1, x1), min(prev.y1, y1));
+        const bool hasR = radius > 0.5f && rw > 0 && rh > 0;
+        const Clip next = hasR
+            ? Clip(max(prev.x0, x0), max(prev.y0, y0), min(prev.x1, x1), min(prev.y1, y1),
+                true, rx, ry, rw, rh, radius)
+            : Clip(max(prev.x0, x0), max(prev.y0, y0), min(prev.x1, x1), min(prev.y1, y1),
+                prev.hasRoundedRect, prev.rx, prev.ry, prev.rw, prev.rh, prev.rRadius);
         if (clipDepth < clips.length)
             clips[clipDepth++] = next;
         SaveDC(memDc);
