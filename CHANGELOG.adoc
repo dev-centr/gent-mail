@@ -1,6 +1,14 @@
 = Changelog
 :toclevels: 2
 
+== 2027-01-01
+
+=== File-manager launch notice
+
+* A Gent Mail command started from a file manager shows a notice window with the command output.
+* The notice names the window `Gent Mail` and does not open it.
+* `serve` keeps running after the notice is closed.
+
 == 2026-12-31
 
 === Depend on dui 0.8.15 and dew 0.1.31

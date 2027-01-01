@@ -17,6 +17,8 @@ import prohelp.intercept : interceptHelp;
 import gent_mail;
 import gent_mail.console_attach : attachParentConsoleIfAny;
 import gent_mail.gui : dumpVisualShots, launchGui, runSelfTest;
+import dui.cli_launch : CliLaunchSpec;
+import dui.window.cli_launch_window : runCliWithLaunchWindow, runServiceWithLaunchWindow;
 
 private immutable string embeddedHelpKdl = import("help.kdl");
 
@@ -51,6 +53,22 @@ private MailStore openStore(ref GentMailConfig cfg, out string dataDir) @trusted
 }
 
 int main(string[] args)
+{
+    attachParentConsoleIfAny();
+    if (args.length <= 1)
+        return launchGui();
+    if (args[1] == "gui")
+        return launchGui();
+
+    CliLaunchSpec spec;
+    spec.toolName = "Gent Mail";
+    spec.designatedGuiTitle = "Gent Mail";
+    if (args[1] == "serve")
+        return runServiceWithLaunchWindow(spec, () => runGentMailCli(args));
+    return runCliWithLaunchWindow(spec, () => runGentMailCli(args));
+}
+
+int runGentMailCli(string[] args)
 {
     attachParentConsoleIfAny();
     scope (exit)
